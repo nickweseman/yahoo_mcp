@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+.env
+.env.*
+data/
+*.local.json
+.claude/
+*.log
