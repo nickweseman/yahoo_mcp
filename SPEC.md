@@ -11,6 +11,11 @@ Project conventions (master branch, hosting, Access pattern, public-repo safety,
 - Draft-only mode is the safety model: `EMAIL_MCP_DRAFT_ONLY=1`. Verified in upstream source 2026-12-20 (`src/tools/helpers/draft-only.ts`): send/reply/forward are diverted to the account's Drafts folder; move/archive/trash/setup_reset are removed from the advertised tool surface and refused if called. Search, read, flag changes, and draft creation still work.
 - Accepted residual risk in draft-only: a prompt-injected agent can create junk drafts and flip read/flag state. Reversible, nothing leaves the account. Nick reviews and sends drafts himself.
 
+## Approved decisions
+
+- **2026-12-20 — Account IDs via `EMAIL_CREDENTIALS` (no `accounts.toml`):** Custom account labels in upstream `@n24q02m/email@1.54.0` require an on-disk `accounts.toml`/`accounts.enc` file. Approved using `EMAIL_CREDENTIALS` in memory with email-derived IDs (`<local>_yahoo_com` / full email address) so Yahoo app passwords never touch disk.
+- **2026-12-20 — `/health` local bearer bypass accepted:** `@n24q02m/hull@0.15.3` serves `GET /health` before bearer-token auth on loopback. Accepted because Cloudflare Access (path blank, zero bypasses) gates all routes externally; `/health` must be included in Phase 1 unauthenticated 302 gate verification.
+
 ## Architecture
 
 - Server runs on Nick's PC (credential locality), binds `127.0.0.1` only, HTTP transport, `MCP_AUTH_MODE=token` (shared bearer token, hash in config — never the raw token in a committed file).

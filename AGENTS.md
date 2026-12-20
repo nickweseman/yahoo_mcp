@@ -4,7 +4,7 @@ Self-hosted MCP server providing read + draft-only access to five Yahoo Mail acc
 
 ## Status (as of 2026-12-20)
 
-- **Phase 0 (Review & verify): COMPLETE — awaiting sign-off before Phase 1.**
+- **Phase 0 (Review & verify): SIGNED OFF (2026-12-20, initial Phase 0 commit `1448ef6`) — ready for Phase 1.**
 - **Pinned versions reviewed (confirmed latest on npm as of 2026-12-20):**
   - `@n24q02m/email`: `1.54.0` (git tag `v1.54.0`, commit `1c312df5515023f7c5ec45ae959d1f3faa6c7c15`)
   - `@n24q02m/hull`: `0.15.3` (git tag `v0.15.3`, commit `600286f35ad96bcba0e063a5dda280ef17dcefdf`)
@@ -19,13 +19,17 @@ Self-hosted MCP server providing read + draft-only access to five Yahoo Mail acc
 
 ## Where work picks up next
 
-Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass), pending user sign-off on Phase 0 and decision on the account-labels question below:
-1. Resolve the `EMAIL_CREDENTIALS` vs. custom account labels trade-off (see Open risks / Architecture flags below).
-2. Create `package.json` (exact pin `@n24q02m/email@1.54.0`, npm `overrides` pinning `@n24q02m/hull@0.15.3`), generate and commit `package-lock.json`, install via `npm ci`.
-3. Write the PowerShell launcher script reading 5 Yahoo app passwords + bearer token hash from Windows Credential Manager (failing closed if any entry is missing), binding `127.0.0.1:8891` with `MCP_AUTH_MODE=token`, `EMAIL_MCP_DRAFT_ONLY=1`, `EMAIL_ACCOUNTS_FILE=off`, and confirmation allowlist unset.
-4. Provide exact Cloudflare Access + Tunnel route values (Access first, path blank, zero bypasses including `/health`, then Tunnel route to `http://127.0.0.1:8891`).
-5. Run gate verification before any real Yahoo passwords are entered (`/` and `/mcp` and `/health` return 302 unauthenticated; authenticated request without bearer token returns 401; listener bound to `127.0.0.1:8891` only; draft-only confirmed).
-6. User adds real Yahoo app passwords to Credential Manager; configure Task Scheduler autostart (`Author = _Nick`) and verify restart/no double-bind.
+Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
+1. Create `package.json` with exact pin `"@n24q02m/email": "1.54.0"` and npm `overrides` pinning `"@n24q02m/hull": "0.15.3"`, generate and commit `package-lock.json`, and install with `npm ci`.
+2. Write the PowerShell launcher script that reads the 5 Yahoo credential entries and `MCP_AUTH_TOKEN_HASH` from Windows Credential Manager (failing closed with a clear message if any entry is missing; never prompting for or logging secrets), sets `HOST=127.0.0.1`, `PORT=8891`, `MCP_AUTH_MODE=token`, `EMAIL_MCP_DRAFT_ONLY=1`, `EMAIL_ACCOUNTS_FILE=off`, clears `EMAIL_SKIP_CONFIRMATION` / `EMAIL_CONFIRMATION_ALLOWLIST` / `EMAIL_USER` / `EMAIL_APP_PASSWORD`, builds `EMAIL_CREDENTIALS` in memory (email-derived IDs, no `accounts.toml`), prevents double-bind, and starts `node ./node_modules/@n24q02m/email/bin/cli.mjs --http`.
+3. Mint the shared bearer token scrypt hash via `token hash` (user stores raw token in password manager and hash in Windows Credential Manager; neither committed).
+4. Provide exact Cloudflare Access + Tunnel values (Access first, path blank, zero bypasses including `/health`; then Tunnel route to `http://127.0.0.1:8891`).
+5. Run gate verification **before** any real Yahoo passwords are entered:
+   - Unauthenticated requests to `/`, `/mcp`, and `/health` return 302 to Cloudflare Access.
+   - Authenticated request to `/mcp` without bearer token returns 401 (`www-authenticate: Bearer`).
+   - Listener verified bound to `127.0.0.1:8891` only.
+   - `EMAIL_MCP_DRAFT_ONLY=1` confirmed in the running process config.
+6. After gate checks pass: user generates 5 Yahoo app passwords, stores them in Credential Manager, restarts via launcher; register logon Task Scheduler task (`Author = _Nick`) and verify restart behavior and no double-bind.
 
 ## Layout
 
@@ -98,12 +102,11 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass), 
   - Structured envelope (`markStructuredContent`): spreads payload first and writes `_untrusted_source: 'email'` and `_untrusted_warning` second so attacker-controlled keys cannot overwrite the markers.
   - `folders` output is not wrapped (folder names only; low risk).
 
-### 6. Open risks / Architecture flags for Phase 1 sign-off
+### 6. Phase 0 Approved Decisions & Residual Notes (2026-12-20)
 
-1. **`/health` bypasses bearer token auth in hull** (`packages/core-ts/src/transport/local-server.ts:210-213`): `GET /health` returns `200 {"status":"ok","server":"email"}` before `guardRequest()`. Not a blocker because Cloudflare Access sits in front with path blank, but **Phase 1 gate verification must test `/health` unauthenticated** to confirm 302 to Access, and no Access bypass may ever be added for `/health`.
-2. **Account labels vs. `EMAIL_CREDENTIALS` (decision needed before Phase 1):** `EMAIL_CREDENTIALS` (`src/tools/helpers/config.ts:123-125,466-509`) only supports `email:password,...` and derives `id` from the email address (`local_yahoo_com`). Custom labels (`[accounts.<label>]`) are only supported in `accounts.toml` / `accounts.enc` (`src/tools/helpers/accounts-file.ts:7-16`), which live on disk and would conflict with "passwords never touch disk".
-   - Recommended resolution: keep `EMAIL_CREDENTIALS` in memory (zero passwords on disk) and use the email addresses / email-derived IDs (agents can still filter by exact email, derived ID, or unique substring). Confirm before Phase 1.
-3. **Minor elicitation quirk on refused `trash`:** `src/tools/helpers/elicitation.ts:46-54` does not check `!draftOnly` for `trash` (unlike `new`/`reply`/`forward` on line 56). On a client supporting MCP elicitation, a rogue direct call to `messages.trash` with a `uid` would prompt for confirmation before `refuseInDraftOnly` still blocks it with `DRAFT_ONLY`. No data can be trashed.
+1. **Approved — `EMAIL_CREDENTIALS` with email-derived IDs (no `accounts.toml`):** `EMAIL_CREDENTIALS` (`src/tools/helpers/config.ts:123-125,466-509`) only supports `email:password,...` and derives `id` from the email address (`local_yahoo_com`). Custom labels (`[accounts.<label>]`) only exist in on-disk `accounts.toml` / `accounts.enc` (`src/tools/helpers/accounts-file.ts:7-16`). Signed off 2026-12-20: use `EMAIL_CREDENTIALS` in memory with email-derived IDs, no `accounts.toml`, passwords never touch disk.
+2. **Approved — `/health` local bearer bypass covered by Cloudflare Access:** `packages/core-ts/src/transport/local-server.ts:210-213` serves `GET /health` (`200 {"status":"ok","server":"email"}`) before `guardRequest()`. Signed off 2026-12-20: acceptable because server binds `127.0.0.1:8891` only and Cloudflare Access (path blank, zero bypasses) gates all routes externally. Keep `/health` in Phase 1 unauthenticated 302 gate checks.
+3. **Minor residual quirk (non-blocking):** `src/tools/helpers/elicitation.ts:46-54` does not check `!draftOnly` for `trash` (unlike `new`/`reply`/`forward` on line 56). On a client supporting MCP elicitation, a rogue direct call to `messages.trash` with a `uid` would prompt for confirmation before `refuseInDraftOnly` still blocks it with `DRAFT_ONLY`. No data can be trashed.
 
 ## Rules (do not regress)
 
@@ -127,9 +130,10 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass), 
 - Yahoo-specific single-account servers — declined 2026-12-20 — five Yahoo accounts required.
 - Preemptive fork of upstream — declined 2026-12-20 — pinned install + lockfile only unless fork trigger is met.
 - Storing app passwords in env files, accounts files, or repo config — declined 2026-12-20 — Windows Credential Manager + in-memory `EMAIL_CREDENTIALS` only.
+- Custom account labels via `accounts.toml` / `accounts.enc` — declined 2026-12-20 — keep passwords off disk; use `EMAIL_CREDENTIALS` with email-derived IDs.
 - Public/unauthenticated exposure of any route (including `/health`) — declined 2026-12-20 — Cloudflare Access covers all paths.
 - Auto-updates of `@n24q02m/email` or `@n24q02m/hull` — declined 2026-12-20 — manual reviewed pin bumps only.
 
 ## History
 
-- 2026-12-20: Phase 0 review and verification completed on `@n24q02m/email@1.54.0` and `@n24q02m/hull@0.15.3`.
+- 2026-12-20: Phase 0 review, hull audit, and draft-only verification completed and signed off (`@n24q02m/email@1.54.0`, `@n24q02m/hull@0.15.3`, port `127.0.0.1:8891`, initial commit `1448ef6`).
