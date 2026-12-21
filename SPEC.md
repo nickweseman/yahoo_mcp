@@ -1,29 +1,32 @@
 # Yahoo Mail MCP — SPEC
 
-Give Muse (and Nick's other agents) read + draft access to all seven of Nick's Yahoo Mail accounts through one MCP server running on Nick's PC, exposed at a custom domain behind Cloudflare Tunnel + Access. No fork of upstream.
+Give Muse (and Nick's other agents) read + draft access to Nick's Yahoo Mail accounts (starting with 2 accounts in Phase 1, expanding up to 7 as Nick adds them to Classic Outlook) through one MCP server running on Nick's PC, exposed at a custom domain behind Cloudflare Tunnel + Access.
 
 Project conventions (master branch, hosting, Access pattern, public-repo safety, phase workflow) live in the template AGENTS.md Nick supplies. This spec covers only project-specific requirements.
 
 ## Decision record (2026-12-20)
 
-- Upstream: `@n24q02m/email` (generic IMAP/SMTP MCP, multi-account native, Yahoo auto-discovery, HTTP mode with bearer token). Chosen over Yahoo-specific servers because all of those are single-account and Nick has seven Yahoo accounts.
-- **No fork.** Pinned install + committed lockfile + a small launcher Nick owns. Fork only if draft-only proves too permissive (see Fork trigger).
-- Draft-only mode is the safety model: `EMAIL_MCP_DRAFT_ONLY=1`. Verified in upstream source 2026-12-20 (`src/tools/helpers/draft-only.ts`): send/reply/forward are diverted to the account's Drafts folder; move/archive/trash/setup_reset are removed from the advertised tool surface and refused if called. Search, read, flag changes, and draft creation still work.
-- Accepted residual risk in draft-only: a prompt-injected agent can create junk drafts and flip read/flag state. Reversible, nothing leaves the account. Nick reviews and sends drafts himself.
+- **Pivot to owned Python Classic Outlook COM MCP server (2026-12-20):** Yahoo withheld App Passwords across all tested accounts/devices (mobile, desktop Edge, old/new, 2FA/non-2FA) and blocks self-service `mail-r`/`mail-w` OAuth2 scopes on `developer.yahoo.com`. Classic Outlook (Microsoft 365 desktop) was verified live to support Yahoo OAuth2 browser sign-in, multi-account Yahoo OAuth2, and server-side sync to Yahoo's `Draft` folder without app passwords.
+- **Small owned Python server (`outlook_mcp`, FastMCP + `pywin32` COM):** Chosen over forking `Robvred/outlook-mcp` because a small purpose-built server (~250–350 lines) natively serves Streamable HTTP on `127.0.0.1:8891/mcp` with scrypt bearer auth (reusing `yahoo-mcp:token-hash`), omits send/move/archive/delete/attachment-write code paths entirely, enforces a strict mailbox allowlist (so non-Yahoo accounts in Classic Outlook are invisible), wraps email content in `<untrusted_email_content>`, and runs COM calls on a dedicated STA worker thread with timeouts.
+- **Draft-only safety model:** Only read, search, folder list, reversible flag/read-state changes, and draft creation (new/reply/forward saved to the Yahoo account's server-synced `Draft` folder) are implemented. Send, move, archive, delete, and attachment-save-to-disk tools do not exist in the server.
+- **Accepted residual risk in draft-only:** a prompt-injected agent can create junk drafts and flip read/flag state. Reversible, nothing leaves the account. Nick reviews and sends drafts himself.
 
 ## Approved decisions
 
 - **2026-12-20 — Account IDs via `EMAIL_CREDENTIALS` (no `accounts.toml`):** Custom account labels in upstream `@n24q02m/email@1.54.0` require an on-disk `accounts.toml`/`accounts.enc` file. Approved using `EMAIL_CREDENTIALS` in memory with email-derived IDs (`<local>_yahoo_com` / full email address) so Yahoo app passwords never touch disk.
 - **2026-12-20 — `/health` local bearer bypass accepted:** `@n24q02m/hull@0.15.3` serves `GET /health` before bearer-token auth on loopback. Accepted because the whole-host Cloudflare Access application gates `/` and `/health` externally; `/health` must be included in Phase 1 unauthenticated 302 gate verification.
 - **2026-12-20 — Auth model updated to whole-host PIN Access + `/mcp` AI bypass + bearer token:** Cloudflare service tokens are not used (dashboard secret display broken). Final model (matching Monarch MCP): Cloudflare Access Nick-only One-time PIN application on the whole host (path blank, covering `/` and `/health`), plus a second Access application scoped to path `/mcp` with the existing AI bypass policy so MCP clients can reach the server directly with the shared bearer token (`MCP_AUTH_MODE=token`, `scrypt` hash) as the `/mcp` gate.
-- **2026-12-20 — Account scope finalized at 7 Yahoo accounts (Gmail excluded):** Seven Yahoo Mail accounts are in scope (`yahoo-mcp:account-1` through `yahoo-mcp:account-7`, all required, fail closed if any is missing or malformed). Nick's two Gmail accounts (linked in the Yahoo Mail UI) are excluded because Yahoo IMAP cannot see linked accounts and Gmail app passwords are out of scope for now; revisit only if Nick asks.
+- **2026-12-20 — Account scope finalized at 7 Yahoo accounts (Gmail excluded):** Seven Yahoo Mail accounts are in scope; Nick's two Gmail accounts (linked in the Yahoo Mail UI) are excluded (revisit only if Nick asks).
+- **2026-12-20 — Pivot from `@n24q02m/email` IMAP to owned Python Classic Outlook COM server (2 accounts in Phase 1):** Yahoo withheld App Passwords across all tested accounts/devices; Classic Outlook OAuth2 + multi-account + Yahoo `Draft` sync verified live. Approved building a small owned Python MCP server (`FastMCP` + `pywin32`, Streamable HTTP + scrypt bearer auth on `127.0.0.1:8891/mcp`, strict mailbox allowlist in git-ignored `data/allowed_accounts.txt`). Phase 1 verifies with the 2 Yahoo accounts currently in Classic Outlook; Nick can add accounts 3–7 to Outlook and `data/allowed_accounts.txt` later without code changes.
 
 ## Architecture
 
-- Server runs on Nick's PC (credential locality), binds `127.0.0.1` only, HTTP transport, `MCP_AUTH_MODE=token` (shared bearer token, hash in config — never the raw token in a committed file).
-- Cloudflare Tunnel published-application route from the custom domain to the loopback port, behind two Cloudflare Access applications (same pattern as Monarch MCP): (1) whole-host Self-hosted app (path blank, Nick only, One-time PIN, 1-month session) covering `/` and `/health`; (2) `/mcp`-scoped app with the existing AI bypass policy so MCP clients reach `/mcp` directly, gated by the server's shared bearer token (`MCP_AUTH_MODE=token`).
-- Launcher (PowerShell, Nick-owned, in this repo): reads the seven Yahoo app passwords from Windows Credential Manager, builds `EMAIL_CREDENTIALS` in memory, sets `EMAIL_MCP_DRAFT_ONLY=1`, `MCP_AUTH_MODE=token`, loopback bind, confirmation allowlist OFF, starts the pinned server. Passwords never touch disk, repo, logs, or chat.
-- Autostart at logon via Task Scheduler, same pattern as Nick's other PC apps. Logged-out PC = custom domain 502 after PIN; that is expected, never an unauthenticated fallback.
+- Server (`outlook_mcp`) runs on Nick's PC (in the signed-in Windows session alongside Classic Outlook), binds `127.0.0.1:8891` only, Streamable HTTP transport (`/mcp`) + `/health`, `scrypt` bearer token auth reading `yahoo-mcp:token-hash` from Windows Credential Manager (never the raw token or hash in a committed file).
+- Cloudflare Tunnel published-application route from the custom domain to `http://127.0.0.1:8891`, behind two Cloudflare Access applications (same pattern as Monarch MCP): (1) whole-host Self-hosted app (path blank, Nick only, One-time PIN, 1-month session) covering `/` and `/health`; (2) `/mcp`-scoped app with the existing AI bypass policy so MCP clients reach `/mcp` directly, gated by the server's shared bearer token.
+- Classic Outlook handles Yahoo OAuth2 sign-in and token refresh (`tp_yahoo_imap_Oauth2`). The MCP server never sees any Yahoo password or OAuth token.
+- Mailbox isolation: git-ignored `data/allowed_accounts.txt` lists the allowed Yahoo email addresses (fail-closed if missing/empty). Non-allowlisted accounts in Classic Outlook (e.g. Hotmail/work) are invisible to every tool.
+- Launcher (`start-yahoo-mcp.ps1`, PowerShell 5.1): reads `yahoo-mcp:token-hash` from Windows Credential Manager, verifies `data/allowed_accounts.txt` exists, prevents double-bind (`Local\yahoo-mcp-server-8891` mutex + listener check), and starts `.venv\Scripts\python.exe -m outlook_mcp.server`.
+- Autostart at logon via Task Scheduler (`Author = _Nick`). Logged-out PC = custom domain 502 after PIN; that is expected, never an unauthenticated fallback.
 
 ## Pins and upgrades
 

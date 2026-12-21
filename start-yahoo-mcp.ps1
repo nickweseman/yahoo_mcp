@@ -1,26 +1,19 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Starts the pinned @n24q02m/email MCP server in draft-only HTTP mode on loopback.
+    Starts the local Python Classic Outlook COM MCP server on loopback (read + draft-only).
 
 .DESCRIPTION
-    Reads the bearer token hash and seven Yahoo Mail credentials from Windows Credential
-    Manager (Generic Credentials), builds EMAIL_CREDENTIALS in memory, enforces
-    loopback-only binding and draft-only mode, prevents double-bind, and launches
-    node ./node_modules/@n24q02m/email/bin/cli.mjs --http.
+    Reads `yahoo-mcp:token-hash` from Windows Credential Manager (Generic Credentials),
+    verifies the git-ignored mailbox allowlist (`data/allowed_accounts.txt`) exists,
+    prevents double-bind via a named mutex + port check, and launches
+    `.venv\Scripts\python.exe -m outlook_mcp.server` bound to 127.0.0.1:8891.
 
-    Fails closed if any required Credential Manager entry is missing or empty.
+    Fails closed if the token hash or allowlist is missing/malformed.
     Never prompts for, prints, or persists secrets.
-
-.PARAMETER GateTest
-    Pre-credential gate verification mode. Still requires yahoo-mcp:token-hash from
-    Windows Credential Manager and enforces all security env vars, but substitutes seven
-    synthetic placeholder accounts instead of reading yahoo-mcp:account-1..7.
 #>
 [CmdletBinding()]
-param(
-    [switch]$GateTest
-)
+param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -28,10 +21,9 @@ $ErrorActionPreference = 'Stop'
 $BindHost = '127.0.0.1'
 $BindPort = 8891
 $MutexName = "Local\yahoo-mcp-server-$BindPort"
-
-$AccountCount = 7
 $TokenHashTarget = 'yahoo-mcp:token-hash'
-$AccountTargets = 1..$AccountCount | ForEach-Object { "yahoo-mcp:account-$_" }
+$AllowlistPath = Join-Path $PSScriptRoot 'data\allowed_accounts.txt'
+$PythonExe = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 
 # P/Invoke wrapper for Windows Credential Manager (CredReadW / CredFree)
 if (-not ('YahooMcp.CredManager' -as [type])) {
@@ -105,22 +97,9 @@ function Write-Log {
     Write-Output "[$ts] [yahoo-mcp] $Message"
 }
 
-function Resolve-NodeExe {
-    $cmd = Get-Command node -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source) {
-        return $cmd.Source
-    }
-    $fallback = Join-Path $env:ProgramFiles 'nodejs\node.exe'
-    if (Test-Path -LiteralPath $fallback) {
-        return $fallback
-    }
-    throw 'node.exe not found on PATH or in Program Files\nodejs.'
-}
-
-# 1. Verify pinned package is installed
-$CliPath = Join-Path $PSScriptRoot 'node_modules\@n24q02m\email\bin\cli.mjs'
-if (-not (Test-Path -LiteralPath $CliPath)) {
-    Write-Error "Pinned server binary not found at $CliPath. Run 'npm ci' first."
+# 1. Verify local Python venv is installed
+if (-not (Test-Path -LiteralPath $PythonExe)) {
+    Write-Error "Python venv not found at $PythonExe. Create .venv and install requirements.txt first."
     exit 1
 }
 
@@ -151,7 +130,7 @@ try {
         exit 1
     }
 
-    # 3. Read required credentials from Windows Credential Manager (fail closed)
+    # 3. Validate token hash + allowlist (fail closed)
     $errors = New-Object System.Collections.Generic.List[string]
 
     $tokenCred = [YahooMcp.CredManager]::ReadGeneric($TokenHashTarget)
@@ -161,82 +140,42 @@ try {
     } else {
         $tokenHash = $tokenCred.Secret.Trim()
         if (-not $tokenHash.StartsWith('scrypt$')) {
-            $errors.Add("Invalid format in Generic Credential '$TokenHashTarget' (expected 'scrypt`$...' hash from 'token hash').")
+            $errors.Add("Invalid format in Generic Credential '$TokenHashTarget' (expected 'scrypt`$...' hash).")
         }
     }
 
-    $credentialEntries = New-Object System.Collections.Generic.List[string]
-    if ($GateTest) {
-        1..$AccountCount | ForEach-Object {
-            $credentialEntries.Add("gate-test-$_@yahoo.com:placeholder-not-real")
-        }
-    } else {
-        foreach ($target in $AccountTargets) {
-            $cred = [YahooMcp.CredManager]::ReadGeneric($target)
-            if ($null -eq $cred) {
-                $errors.Add("Missing Generic Credential: '$target' (User name = Yahoo email, Password = Yahoo App Password).")
-                continue
-            }
-            $email = $cred.UserName.Trim()
-            $appPass = $cred.Secret.Trim()
-            if ([string]::IsNullOrWhiteSpace($email) -or -not $email.Contains('@')) {
-                $errors.Add("Generic Credential '$target' is missing a valid email address in User name.")
-                continue
-            }
-            if ([string]::IsNullOrWhiteSpace($appPass)) {
-                $errors.Add("Generic Credential '$target' has an empty Password.")
-                continue
-            }
-            $domain = $email.Split('@')[1].ToLowerInvariant()
-            if ($domain -eq 'yahoo.com' -or $domain.EndsWith('.yahoo.com')) {
-                $credentialEntries.Add("${email}:${appPass}")
-            } else {
-                # Non-yahoo.com Yahoo-hosted domains (e.g. ymail.com, rocketmail.com, att.net)
-                $credentialEntries.Add("${email}:${appPass}:imap.mail.yahoo.com:993:smtp.mail.yahoo.com:465:tls")
-            }
-        }
+    if (-not (Test-Path -LiteralPath $AllowlistPath)) {
+        $errors.Add("Missing mailbox allowlist file: '$AllowlistPath' (one Yahoo email address per line; git-ignored).")
     }
 
     if ($errors.Count -gt 0) {
-        Write-Error ("Fail-closed: cannot start yahoo-mcp due to missing or invalid Windows Credential Manager entries:`n - " + ($errors -join "`n - "))
+        Write-Error ("Fail-closed: cannot start yahoo-mcp:`n - " + ($errors -join "`n - "))
         exit 1
     }
 
-    # 4. Configure child process environment in memory only
+    # 4. Warn if Classic Outlook is not currently running (COM requires Outlook in desktop session)
+    if (-not (Get-Process -Name 'OUTLOOK' -ErrorAction SilentlyContinue)) {
+        Write-Log "Note: Classic Outlook (OUTLOOK.exe) is not currently running; COM calls require Outlook open in this desktop session."
+    }
+
+    # 5. Configure process environment in memory only
     $env:HOST = $BindHost
     $env:PORT = "$BindPort"
-    $env:MCP_AUTH_MODE = 'token'
     $env:MCP_AUTH_TOKEN_HASH = $tokenHash
-    $env:EMAIL_MCP_DRAFT_ONLY = '1'
-    $env:EMAIL_ACCOUNTS_FILE = 'off'
-    $env:EMAIL_CREDENTIALS = ($credentialEntries -join ',')
+    $env:YAHOO_MCP_ALLOWLIST_FILE = $AllowlistPath
 
-    # Explicitly clear dangerous or conflicting env vars
-    foreach ($varName in @(
-        'EMAIL_SKIP_CONFIRMATION',
-        'EMAIL_CONFIRMATION_ALLOWLIST',
-        'EMAIL_USER',
-        'EMAIL_APP_PASSWORD',
-        'EMAIL_MCP_TOKEN_HASH'
-    )) {
-        Remove-Item -Path "Env:$varName" -ErrorAction SilentlyContinue
+    Write-Log "Starting Python Classic Outlook COM MCP server on ${BindHost}:${BindPort} (draft-only, scrypt-bearer)."
+    Push-Location $PSScriptRoot
+    try {
+        & $PythonExe -m outlook_mcp.server
+        $exitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
     }
-
-    $nodeExe = Resolve-NodeExe
-    if ($GateTest) {
-        Write-Log "GATE-TEST MODE: starting on ${BindHost}:${BindPort} with $($credentialEntries.Count) synthetic placeholder credentials (no real Yahoo accounts), EMAIL_MCP_DRAFT_ONLY=1, MCP_AUTH_MODE=token."
-    } else {
-        Write-Log "Starting on ${BindHost}:${BindPort} with $($credentialEntries.Count) accounts loaded from Credential Manager, EMAIL_MCP_DRAFT_ONLY=1, MCP_AUTH_MODE=token."
-    }
-
-    & $nodeExe $CliPath --http
-    $exitCode = $LASTEXITCODE
     Write-Log "Server process exited with code $exitCode."
     exit $exitCode
 } finally {
-    foreach ($secretVar in @('EMAIL_CREDENTIALS', 'MCP_AUTH_TOKEN_HASH')) {
-        Remove-Item -Path "Env:$secretVar" -ErrorAction SilentlyContinue
-    }
+    Remove-Item -Path 'Env:MCP_AUTH_TOKEN_HASH' -ErrorAction SilentlyContinue
     if ($hasMutex) {
         $mutex.ReleaseMutex()
     }
