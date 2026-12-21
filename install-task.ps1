@@ -17,17 +17,18 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$LauncherPath = Join-Path $PSScriptRoot 'start-yahoo-mcp.ps1'
-if (-not (Test-Path -LiteralPath $LauncherPath)) {
-    Write-Error "Launcher not found at $LauncherPath"
+$PythonWExe = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
+if (-not (Test-Path -LiteralPath $PythonWExe)) {
+    Write-Error "pythonw.exe not found at $PythonWExe. Create .venv and install requirements.txt first."
     exit 1
 }
 
 $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 
+# Use pythonw.exe (GUI subsystem) so Windows 11 Terminal never opens a console window.
 $action = New-ScheduledTaskAction `
-    -Execute 'powershell.exe' `
-    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$LauncherPath`"" `
+    -Execute $PythonWExe `
+    -Argument '-m outlook_mcp.server' `
     -WorkingDirectory $PSScriptRoot
 
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser

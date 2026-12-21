@@ -163,6 +163,7 @@ try {
     $env:PORT = "$BindPort"
     $env:MCP_AUTH_TOKEN_HASH = $tokenHash
     $env:YAHOO_MCP_ALLOWLIST_FILE = $AllowlistPath
+    $env:YAHOO_MCP_MUTEX_HELD = '1'
 
     Write-Log "Starting Python Classic Outlook COM MCP server on ${BindHost}:${BindPort} (draft-only, scrypt-bearer)."
     Push-Location $PSScriptRoot

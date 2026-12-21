@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 import uvicorn
@@ -22,6 +23,11 @@ from outlook_mcp.allowlist import load_allowlist
 from outlook_mcp.auth import BearerAuthMiddleware
 from outlook_mcp.com_bridge import OutlookComBridge
 from outlook_mcp.security import wrap_untrusted_payload
+from outlook_mcp.win_runtime import (
+    acquire_single_instance_mutex,
+    read_generic_credential_secret,
+    release_mutex,
+)
 
 
 def create_app(
@@ -176,32 +182,68 @@ def create_app(
     return BearerAuthMiddleware(mcp_http_app, token_hash=token_hash)
 
 
+def _configure_windowless_logging() -> None:
+    """When launched under pythonw.exe, sys.stdout/stderr are None; log to data/server.log."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    log_path = Path(__file__).resolve().parent.parent / "data" / "server.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = open(log_path, "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+
+
 def main() -> None:
+    _configure_windowless_logging()
+
     host = os.environ.get("HOST", "127.0.0.1").strip()
     if host != "127.0.0.1":
         print(f"Fail-closed: HOST must be 127.0.0.1 (got '{host}').", file=sys.stderr)
         sys.exit(1)
 
     port = int(os.environ.get("PORT", "8891"))
-    token_hash = os.environ.get("MCP_AUTH_TOKEN_HASH", "").strip()
-    if not token_hash:
-        print("Fail-closed: MCP_AUTH_TOKEN_HASH environment variable is required.", file=sys.stderr)
-        sys.exit(1)
 
-    timeout_seconds = float(os.environ.get("YAHOO_MCP_COM_TIMEOUT_SECONDS", "30"))
-    allowed_accounts = load_allowlist()
-    bridge = OutlookComBridge(allowed_accounts=allowed_accounts, timeout_seconds=timeout_seconds)
+    # Acquire single-instance mutex when launched directly via pythonw.exe (Task Scheduler).
+    mutex_handle: int | None = None
+    if os.environ.get("YAHOO_MCP_MUTEX_HELD") != "1":
+        mutex_handle = acquire_single_instance_mutex(f"Local\\yahoo-mcp-server-{port}")
+        if mutex_handle is None:
+            print(
+                f"[yahoo-outlook-mcp] Already running (mutex Local\\yahoo-mcp-server-{port} held); exiting without double-bind.",
+                flush=True,
+            )
+            sys.exit(0)
 
     try:
-        asgi_app = create_app(token_hash=token_hash, bridge=bridge)
-        print(
-            f"[yahoo-outlook-mcp] Listening on http://{host}:{port}/mcp "
-            f"(auth: scrypt-bearer, mode: draft-only, allowlisted accounts: {len(allowed_accounts)})",
-            flush=True,
-        )
-        uvicorn.run(asgi_app, host=host, port=port, log_level="warning")
+        token_hash = os.environ.get("MCP_AUTH_TOKEN_HASH", "").strip()
+        if not token_hash:
+            cred_secret = read_generic_credential_secret("yahoo-mcp:token-hash")
+            token_hash = (cred_secret or "").strip()
+        if not token_hash:
+            print(
+                "Fail-closed: missing MCP_AUTH_TOKEN_HASH env var and Windows Credential Manager entry 'yahoo-mcp:token-hash'.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
+        timeout_seconds = float(os.environ.get("YAHOO_MCP_COM_TIMEOUT_SECONDS", "30"))
+        allowed_accounts = load_allowlist()
+        bridge = OutlookComBridge(allowed_accounts=allowed_accounts, timeout_seconds=timeout_seconds)
+
+        try:
+            asgi_app = create_app(token_hash=token_hash, bridge=bridge)
+            print(
+                f"[yahoo-outlook-mcp] Listening on http://{host}:{port}/mcp "
+                f"(auth: scrypt-bearer, mode: draft-only, allowlisted accounts: {len(allowed_accounts)})",
+                flush=True,
+            )
+            uvicorn.run(asgi_app, host=host, port=port, log_level="warning")
+        finally:
+            bridge.close()
     finally:
-        bridge.close()
+        release_mutex(mutex_handle)
 
 
 if __name__ == "__main__":
