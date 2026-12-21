@@ -649,7 +649,9 @@ class OAuthServer:
             headers={
                 "Cache-Control": "no-store",
                 "X-Frame-Options": "DENY",
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+                # Note: omit form-action 'self' because Chromium/Edge enforces form-action on
+                # the 302 redirect target (https://oauth-redirect.googleusercontent.com/...).
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
             },
         )
 
@@ -663,6 +665,12 @@ class OAuthServer:
         with self._lock:
             pending = self._csrf_tokens.pop(csrf_token, None)
         if not pending or pending["expires_at"] <= now:
+            reason = "missing_or_used" if not pending else "expired"
+            print(
+                f"[yahoo-outlook-mcp] [oauth] authorize_post rejected ({reason}, "
+                f"csrf_present={bool(csrf_token)}, form_keys={sorted(form.keys())})",
+                flush=True,
+            )
             return HTMLResponse("Authorization session expired or invalid. Please restart sign-in.", status_code=400)
 
         redirect_uri: str = pending["redirect_uri"]
@@ -700,6 +708,10 @@ class OAuthServer:
         params = {"code": code}
         if state:
             params["state"] = state
+        print(
+            f"[yahoo-outlook-mcp] [oauth] authorize_post approved client={pending['client_id']} scopes={','.join(granted)}",
+            flush=True,
+        )
         return RedirectResponse(f"{redirect_uri}{sep}{urlencode(params)}", status_code=302)
 
     async def token_endpoint(self, request: Request) -> JSONResponse:

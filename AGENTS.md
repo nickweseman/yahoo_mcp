@@ -9,17 +9,18 @@ Self-hosted MCP server providing strictly read + draft-only access to Nick's Yah
   - **Pivoted from `@n24q02m/email` IMAP to owned Python Classic Outlook COM server (`outlook_mcp`)** after Yahoo withheld App Passwords across all tested accounts/devices (mobile, desktop Edge, old/new, 2FA/non-2FA) and blocks self-service `mail-r`/`mail-w` OAuth2 scopes. Superseded Node `package.json` / `package-lock.json` removed after live replacement verification.
   - **Unit tests:** `12 passed` (`.\.venv\Scripts\python.exe -m pytest -v`, covering scrypt auth, allowlist, security wrapping, HTTP gates, mutex reacquire, and OAuth 2.1 DCR/PKCE/scopes/audience/rotation/reuse-revocation/static-client).
   - **Dual auth (2026-12-21):** `/mcp` now accepts **either** the existing static scrypt bearer token (`yahoo-mcp:token-hash`, byte-for-byte unchanged for Claude/Meta) **or** an OAuth 2.1 HS256 JWT access token (for `gemini.google.com` custom MCP dialog). Supports RFC 9728 (`/.well-known/oauth-protected-resource` + `.../mcp`), RFC 8414 (`/.well-known/oauth-authorization-server`), rate-limited/capped RFC 7591 DCR (`POST /oauth/register`), optional static client fallback, PKCE `S256` on PIN-gated `/oauth/authorize`, least-privilege server-enforced scopes (`mail:read`, `mail:draft`), strict `aud` binding, and rotating SHA-256-hashed refresh tokens with family-wide reuse revocation.
-  - **Live verification (2026-12-21):** `YahooMailMCP` running on `127.0.0.1:8891` in `scrypt-bearer+oauth2.1` mode with 4 allowlisted accounts; back-to-back `Start-ScheduledTask` reruns verified killing both venv stub and child `pythonw.exe` (`--replace` + `data/server.pid`, fresh PID); local discovery metadata verified; remote custom-domain `GET /`, `GET /health`, and `GET /oauth/authorize` all return `HTTP 302` to Cloudflare Access PIN; remote unauthenticated `POST /mcp` returns `HTTP 401` with `WWW-Authenticate: Bearer resource_metadata="https://<custom domain>/.well-known/oauth-protected-resource"`.
+  - **Live verification (2026-12-21):**
+    - `YahooMailMCP` running on `127.0.0.1:8891` in `scrypt-bearer+oauth2.1` mode with 4 allowlisted accounts; back-to-back `Start-ScheduledTask` reruns verified killing both venv stub and child `pythonw.exe` (`--replace` + `data/server.pid`, fresh PID).
+    - Cloudflare Access bypass + PIN gates verified live on the custom domain: `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server` → `200`; `POST /oauth/token` (empty) → `401`; `POST /oauth/register` (invalid `{}`) → `400`; `POST /mcp` (no auth) → `401` with `WWW-Authenticate: Bearer resource_metadata="https://<custom domain>/.well-known/oauth-protected-resource"`; `GET /`, `GET /health`, and `GET /oauth/authorize` → `302` to Cloudflare Access PIN.
+    - **End-to-end `gemini.google.com` OAuth 2.1 connection verified PASS** by Nick in Edge (auto-discovery → DCR → PIN-gated `/oauth/authorize` consent → `/oauth/token` → `/mcp` with `mail:read,mail:draft`).
   - **Task Scheduler:** `YahooMailMCP` registered (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstancesPolicy = StopExisting`, restart-on-failure enabled, windowless `.venv\Scripts\pythonw.exe -m outlook_mcp.server --replace`).
 
 ## Where work picks up next
 
-1. **Cloudflare Access bypass rules for M2M OAuth endpoints (Nick's dashboard step):** Add bypass rules (using the existing AI bypass policy) on the custom domain for `/.well-known/oauth-*`, `/oauth/token`, and `/oauth/register` (keeping `/`, `/health`, and `/oauth/authorize` behind the whole-host Nick-only PIN app).
-2. **Live Gemini OAuth + Bearer verification:** Once the bypass rules are in place, test connecting `gemini.google.com` via the custom MCP dialog (auto-discovery → DCR → PIN-gated `/oauth/authorize` → `/oauth/token` → `/mcp`), and confirm Claude/Meta static bearer token still works unchanged.
-3. **Phase 2 (Live verification & expanding accounts 5–7 when ready):**
-   - As Nick adds remaining Yahoo accounts into Classic Outlook and `data/allowed_accounts.txt` (then re-runs `YahooMailMCP` in Task Scheduler), verify all added accounts appear in `list_accounts` with `drafts_folder: "Draft"` and no non-Yahoo accounts leak.
-   - Verify per-account `read_message`, cross-account `search_messages`, `set_message_flags` (reversible read/flag), `create_reply_draft`, and `create_forward_draft`.
-   - Verify untrusted-content handling on a real message containing instruction-like text, phone/cellular PIN flow on the custom domain, and logged-out PC `502` behavior after PIN.
+**Phase 2 (Live verification & expanding accounts 5–7 when ready):**
+1. As Nick adds remaining Yahoo accounts (5–7) into Classic Outlook (via Yahoo OAuth2) and appends their addresses to git-ignored `data/allowed_accounts.txt` (then re-runs `YahooMailMCP` in Task Scheduler), verify all added accounts appear in `list_accounts` with `drafts_folder: "Draft"` and no non-Yahoo accounts leak.
+2. Verify per-account `read_message`, cross-account `search_messages`, `set_message_flags` (reversible read/flag), `create_reply_draft`, and `create_forward_draft` (confirming drafts land in the right Yahoo account's `Draft` folder and nothing is sent).
+3. Verify untrusted-content handling on a real message containing instruction-like text, phone/cellular PIN flow on the custom domain, and logged-out PC `502` behavior after PIN.
 
 ## Layout
 
@@ -49,6 +50,10 @@ Self-hosted MCP server providing strictly read + draft-only access to Nick's Yah
   - `data/oauth_store.json` — Registered DCR clients, SHA-256-hashed refresh tokens (never plaintext), and revoked token families.
   - `data/oauth_static_client.json` (optional) — Pre-configured static `client_id` / `client_secret` (or `client_secret_hash`) + optional `redirect_uris` fallback if a client UI asks for manual OAuth credentials.
   - `data/server.pid` — Active `pythonw.exe` PID used by `--replace` on Task Scheduler reruns.
+- **Cloudflare Access rules (live on the custom domain, 2026-12-21):**
+  - Whole-host Nick-only One-time PIN app (path blank) gates `/`, `/health`, and `/oauth/authorize`.
+  - AI bypass policy on 4 machine-to-machine paths: `/mcp`, `/.well-known/oauth-*`, `/oauth/token`, `/oauth/register`.
+- **Consent page CSP gotcha:** Do NOT add `form-action 'self'` to `/oauth/authorize`'s `Content-Security-Policy` — Chromium/Edge enforces `form-action` on the `302` redirect target (`https://oauth-redirect.googleusercontent.com/...`), which blocks OAuth callback completion.
 - **How to instantly revoke ALL OAuth grants (without affecting Claude/Meta static bearer token):**
   1. Delete `data/oauth_signing_key.txt` (invalidates every outstanding OAuth access token immediately on restart) and `data/oauth_store.json` (deletes all refresh tokens and DCR clients).
   2. Re-run `YahooMailMCP` in Task Scheduler (`Start-ScheduledTask -TaskName YahooMailMCP`). A fresh signing key is auto-generated; Claude/Meta's static bearer token (`yahoo-mcp:token-hash` in Windows Credential Manager) is completely unaffected.
