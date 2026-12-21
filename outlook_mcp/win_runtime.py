@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import ctypes
+import os
 from ctypes import wintypes
+from pathlib import Path
 
 CRED_TYPE_GENERIC = 1
 WAIT_OBJECT_0 = 0x00000000
 WAIT_ABANDONED = 0x00000080
+PROCESS_TERMINATE = 0x0001
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SYNCHRONIZE = 0x00100000
 
 
 class _FILETIME(ctypes.Structure):
@@ -91,3 +96,63 @@ def release_mutex(handle: int | None) -> None:
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.ReleaseMutex(wintypes.HANDLE(handle))
     kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def terminate_previous_instance(pid_file: Path, wait_ms: int = 5000) -> bool:
+    """Terminate a previous python/pythonw server instance recorded in pid_file.
+
+    Needed on Windows because `.venv\\Scripts\\pythonw.exe` is a launcher stub that spawns
+    the base `pythonw.exe` as a child; Task Scheduler StopExisting only kills the stub.
+    Verifies the target PID's image name is python.exe or pythonw.exe before terminating.
+    """
+    if not pid_file.is_file():
+        return False
+    try:
+        old_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if old_pid <= 0 or old_pid == os.getpid():
+        return False
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE
+    proc = kernel32.OpenProcess(access, False, wintypes.DWORD(old_pid))
+    if not proc:
+        return False
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        if not kernel32.QueryFullProcessImageNameW(proc, 0, buf, ctypes.byref(size)):
+            return False
+        exe_name = Path(buf.value).name.lower()
+        if exe_name not in ("python.exe", "pythonw.exe"):
+            return False
+        if not kernel32.TerminateProcess(proc, 0):
+            return False
+        kernel32.WaitForSingleObject(proc, wintypes.DWORD(wait_ms))
+        return True
+    finally:
+        kernel32.CloseHandle(proc)
+
+
+def write_pid_file(pid_file: Path) -> None:
+    pid_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = pid_file.with_suffix(".tmp")
+    tmp.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    os.replace(tmp, pid_file)

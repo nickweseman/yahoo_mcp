@@ -28,9 +28,10 @@ if (-not (Test-Path -LiteralPath $PythonWExe)) {
 $CurrentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 
 # Use pythonw.exe (GUI subsystem) so Windows 11 Terminal never opens a console window.
+# Pass --replace so re-running the task cleanly stops any prior venv child pythonw.exe too.
 $action = New-ScheduledTaskAction `
     -Execute $PythonWExe `
-    -Argument '-m outlook_mcp.server' `
+    -Argument '-m outlook_mcp.server --replace' `
     -WorkingDirectory $PSScriptRoot
 
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser

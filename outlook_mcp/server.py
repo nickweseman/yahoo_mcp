@@ -20,13 +20,21 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from outlook_mcp.allowlist import load_allowlist
-from outlook_mcp.auth import BearerAuthMiddleware
+from outlook_mcp.auth import BearerAuthMiddleware, require_scope
 from outlook_mcp.com_bridge import OutlookComBridge
+from outlook_mcp.oauth import (
+    OAuthServer,
+    load_or_create_signing_key,
+    load_public_url,
+    load_static_client,
+)
 from outlook_mcp.security import wrap_untrusted_payload
 from outlook_mcp.win_runtime import (
     acquire_single_instance_mutex,
     read_generic_credential_secret,
     release_mutex,
+    terminate_previous_instance,
+    write_pid_file,
 )
 
 
@@ -34,8 +42,9 @@ def create_app(
     *,
     token_hash: str,
     bridge: OutlookComBridge,
+    oauth_server: OAuthServer | None = None,
 ) -> Any:
-    """Build the ASGI application with MCPServer Streamable HTTP + /health + bearer auth."""
+    """Build the ASGI application with MCPServer Streamable HTTP + /health + dual auth."""
     mcp = MCPServer(
         "yahoo-mail-mcp",
         instructions=(
@@ -48,6 +57,7 @@ def create_app(
     @mcp.tool()
     def list_accounts() -> str:
         """List allowlisted Yahoo Mail accounts currently available in Classic Outlook (DRAFT-ONLY MODE)."""
+        require_scope("mail:read")
         return json.dumps(
             {
                 "mode": "draft-only",
@@ -59,6 +69,7 @@ def create_app(
     @mcp.tool()
     def list_folders(account: str) -> str:
         """List mail folders and message counts for an allowlisted Yahoo account."""
+        require_scope("mail:read")
         return json.dumps(
             {
                 "account": account.strip().lower(),
@@ -79,6 +90,7 @@ def create_app(
 
         Returns results wrapped in <untrusted_email_content>.
         """
+        require_scope("mail:read")
         results = bridge.search_messages(
             query=query,
             account=account,
@@ -94,6 +106,7 @@ def create_app(
 
         Returns message content wrapped in <untrusted_email_content>.
         """
+        require_scope("mail:read")
         msg = bridge.read_message(account=account, entry_id=entry_id)
         return wrap_untrusted_payload(msg)
 
@@ -105,6 +118,7 @@ def create_app(
         flagged: bool | None = None,
     ) -> str:
         """Toggle read/unread or flagged state on a message (reversible state only)."""
+        require_scope("mail:draft")
         res = bridge.set_message_flags(
             account=account,
             entry_id=entry_id,
@@ -123,6 +137,7 @@ def create_app(
         bcc: str = "",
     ) -> str:
         """Create a new draft in the Yahoo account's server-synced Draft folder. DRAFT-ONLY MODE: never sends mail."""
+        require_scope("mail:draft")
         res = bridge.create_draft(
             account=account,
             to=to,
@@ -141,6 +156,7 @@ def create_app(
         reply_all: bool = False,
     ) -> str:
         """Create a reply (or reply-all) draft in the Yahoo account's Draft folder. DRAFT-ONLY MODE: never sends mail."""
+        require_scope("mail:draft")
         res = bridge.create_reply_draft(
             account=account,
             entry_id=entry_id,
@@ -157,6 +173,7 @@ def create_app(
         body: str = "",
     ) -> str:
         """Create a forward draft in the Yahoo account's Draft folder. DRAFT-ONLY MODE: never sends mail."""
+        require_scope("mail:draft")
         res = bridge.create_forward_draft(
             account=account,
             entry_id=entry_id,
@@ -178,8 +195,13 @@ def create_app(
     async def health(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok", "server": "yahoo-outlook-mcp", "mode": "draft-only"})
 
-    mcp_http_app.routes.insert(0, Route("/health", health, methods=["GET"]))
-    return BearerAuthMiddleware(mcp_http_app, token_hash=token_hash)
+    extra_routes: list[Route] = [Route("/health", health, methods=["GET"])]
+    if oauth_server is not None:
+        extra_routes.extend(oauth_server.routes())
+    for route in reversed(extra_routes):
+        mcp_http_app.routes.insert(0, route)
+
+    return BearerAuthMiddleware(mcp_http_app, token_hash=token_hash, oauth_server=oauth_server)
 
 
 def _configure_windowless_logging() -> None:
@@ -204,6 +226,11 @@ def main() -> None:
         sys.exit(1)
 
     port = int(os.environ.get("PORT", "8891"))
+    replace_existing = "--replace" in sys.argv[1:]
+    pid_file = Path(__file__).resolve().parent.parent / "data" / "server.pid"
+
+    if replace_existing:
+        terminate_previous_instance(pid_file)
 
     # Acquire single-instance mutex when launched directly via pythonw.exe (Task Scheduler).
     mutex_handle: int | None = None
@@ -215,6 +242,8 @@ def main() -> None:
                 flush=True,
             )
             sys.exit(0)
+
+    write_pid_file(pid_file)
 
     try:
         token_hash = os.environ.get("MCP_AUTH_TOKEN_HASH", "").strip()
@@ -230,13 +259,26 @@ def main() -> None:
 
         timeout_seconds = float(os.environ.get("YAHOO_MCP_COM_TIMEOUT_SECONDS", "30"))
         allowed_accounts = load_allowlist()
+
+        public_url = load_public_url()
+        oauth_server: OAuthServer | None = None
+        if public_url:
+            signing_key = load_or_create_signing_key()
+            static_client = load_static_client()
+            oauth_server = OAuthServer(
+                public_url=public_url,
+                signing_key=signing_key,
+                static_client=static_client,
+            )
+
         bridge = OutlookComBridge(allowed_accounts=allowed_accounts, timeout_seconds=timeout_seconds)
 
         try:
-            asgi_app = create_app(token_hash=token_hash, bridge=bridge)
+            asgi_app = create_app(token_hash=token_hash, bridge=bridge, oauth_server=oauth_server)
+            auth_desc = "scrypt-bearer+oauth2.1" if oauth_server is not None else "scrypt-bearer"
             print(
                 f"[yahoo-outlook-mcp] Listening on http://{host}:{port}/mcp "
-                f"(auth: scrypt-bearer, mode: draft-only, allowlisted accounts: {len(allowed_accounts)})",
+                f"(auth: {auth_desc}, mode: draft-only, allowlisted accounts: {len(allowed_accounts)})",
                 flush=True,
             )
             uvicorn.run(asgi_app, host=host, port=port, log_level="warning")

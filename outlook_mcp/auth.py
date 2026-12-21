@@ -9,8 +9,39 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
+
+if TYPE_CHECKING:
+    from outlook_mcp.oauth import OAuthServer
+
+ALL_MAIL_SCOPES: frozenset[str] = frozenset({"mail:read", "mail:draft"})
+
+
+@dataclass(frozen=True)
+class AuthPrincipal:
+    kind: str  # "static_bearer" | "oauth"
+    scopes: frozenset[str]
+    client_id: str | None = None
+
+
+_CURRENT_PRINCIPAL: ContextVar[AuthPrincipal | None] = ContextVar("yahoo_mcp_principal", default=None)
+
+
+def get_current_principal() -> AuthPrincipal | None:
+    return _CURRENT_PRINCIPAL.get()
+
+
+def require_scope(scope: str) -> None:
+    """Enforce server-side OAuth/bearer scope on every MCP tool call (fail-closed)."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    principal = _CURRENT_PRINCIPAL.get()
+    if principal is None:
+        raise ToolError("Unauthenticated request.")
+    if scope not in principal.scopes:
+        raise ToolError(f"Insufficient scope: this token does not have '{scope}'.")
 
 MAX_SCRYPT_MEM = 64 * 1024 * 1024  # 64 MiB (matches @n24q02m/hull)
 
@@ -90,15 +121,37 @@ def parse_authorization_header(value: str | None) -> str | None:
 
 
 class BearerAuthMiddleware:
-    """ASGI middleware enforcing scrypt bearer auth on all routes except GET /health.
+    """ASGI middleware enforcing dual auth: static scrypt bearer token OR OAuth 2.1 access token.
 
-    GET /health is permitted on loopback without a bearer token because the whole-host
-    Cloudflare Access application gates `/` and `/health` externally (approved decision).
+    - `GET /health` is permitted on loopback without auth (gated externally by Cloudflare Access PIN).
+    - When `oauth_server` is configured, OAuth discovery/register/authorize/token routes are passed
+      through to Starlette (externally: `/oauth/authorize` stays behind Cloudflare Access PIN;
+      `/.well-known/oauth-*`, `/oauth/token`, and `/oauth/register` use Cloudflare Access bypass).
+    - All other routes (including `/mcp`) require either the existing static scrypt bearer token
+      (unchanged for Claude/Meta) or a valid audience-bound OAuth 2.1 JWT access token.
     """
 
-    def __init__(self, app: Callable[..., Awaitable[Any]], token_hash: str) -> None:
+    _OAUTH_PASSTHROUGH_ROUTES: frozenset[tuple[str, str]] = frozenset(
+        {
+            ("GET", "/.well-known/oauth-protected-resource"),
+            ("GET", "/.well-known/oauth-protected-resource/mcp"),
+            ("GET", "/.well-known/oauth-authorization-server"),
+            ("POST", "/oauth/register"),
+            ("GET", "/oauth/authorize"),
+            ("POST", "/oauth/authorize"),
+            ("POST", "/oauth/token"),
+        }
+    )
+
+    def __init__(
+        self,
+        app: Callable[..., Awaitable[Any]],
+        token_hash: str,
+        oauth_server: OAuthServer | None = None,
+    ) -> None:
         self.app = app
         self.parsed_hash = parse_scrypt_hash(token_hash)
+        self.oauth_server = oauth_server
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -108,6 +161,10 @@ class BearerAuthMiddleware:
         path = scope.get("path", "")
         method = scope.get("method", "GET").upper()
         if method == "GET" and path == "/health":
+            await self.app(scope, receive, send)
+            return
+
+        if self.oauth_server is not None and (method, path) in self._OAUTH_PASSTHROUGH_ROUTES:
             await self.app(scope, receive, send)
             return
 
@@ -122,14 +179,39 @@ class BearerAuthMiddleware:
             await self._send_401(send, "missing or malformed Authorization header")
             return
 
-        if not verify_bearer_token(token, self.parsed_hash):
+        principal: AuthPrincipal | None = None
+        if self.oauth_server is not None and token.count(".") == 2:
+            verified = self.oauth_server.verify_access_token(token)
+            if verified is not None:
+                principal = AuthPrincipal(
+                    kind="oauth",
+                    scopes=verified.scopes,
+                    client_id=verified.client_id,
+                )
+
+        if principal is None and verify_bearer_token(token, self.parsed_hash):
+            principal = AuthPrincipal(
+                kind="static_bearer",
+                scopes=ALL_MAIL_SCOPES,
+                client_id=None,
+            )
+
+        if principal is None:
             await self._send_401(send, "invalid token")
             return
 
-        await self.app(scope, receive, send)
+        ctx_token = _CURRENT_PRINCIPAL.set(principal)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _CURRENT_PRINCIPAL.reset(ctx_token)
 
-    @staticmethod
-    async def _send_401(send: Any, detail: str) -> None:
+    def _www_authenticate_value(self) -> bytes:
+        if self.oauth_server is not None:
+            return f'Bearer resource_metadata="{self.oauth_server.resource_metadata_url}"'.encode("ascii")
+        return b"Bearer"
+
+    async def _send_401(self, send: Any, detail: str) -> None:
         body = json.dumps({"error": "unauthorized", "detail": detail}).encode("utf-8")
         await send(
             {
@@ -138,7 +220,7 @@ class BearerAuthMiddleware:
                 "headers": [
                     (b"content-type", b"application/json"),
                     (b"content-length", str(len(body)).encode("ascii")),
-                    (b"www-authenticate", b"Bearer"),
+                    (b"www-authenticate", self._www_authenticate_value()),
                 ],
             }
         )
