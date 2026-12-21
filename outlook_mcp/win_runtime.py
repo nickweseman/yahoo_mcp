@@ -6,7 +6,8 @@ import ctypes
 from ctypes import wintypes
 
 CRED_TYPE_GENERIC = 1
-ERROR_ALREADY_EXISTS = 183
+WAIT_OBJECT_0 = 0x00000000
+WAIT_ABANDONED = 0x00000080
 
 
 class _FILETIME(ctypes.Structure):
@@ -57,21 +58,27 @@ def read_generic_credential_secret(target_name: str) -> str | None:
         advapi32.CredFree(cred_ptr)
 
 
-def acquire_single_instance_mutex(name: str) -> int | None:
-    """Acquire a named Windows mutex. Returns handle if acquired, or None if already held."""
+def acquire_single_instance_mutex(name: str, wait_ms: int = 5000) -> int | None:
+    """Acquire a named Windows mutex, waiting up to wait_ms for a stopping instance to release it.
+
+    Returns the mutex handle if acquired, or None if another live instance still holds it.
+    """
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
     kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
 
-    handle = kernel32.CreateMutexW(None, True, name)
+    handle = kernel32.CreateMutexW(None, False, name)
     if not handle:
         return None
-    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
-        kernel32.CloseHandle(handle)
-        return None
-    return int(handle)
+    result = kernel32.WaitForSingleObject(handle, wintypes.DWORD(wait_ms))
+    if result in (WAIT_OBJECT_0, WAIT_ABANDONED):
+        return int(handle)
+    kernel32.CloseHandle(handle)
+    return None
 
 
 def release_mutex(handle: int | None) -> None:

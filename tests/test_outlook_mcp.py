@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from outlook_mcp.auth import parse_authorization_header, parse_scrypt_hash, veri
 from outlook_mcp.com_bridge import OutlookComBridge
 from outlook_mcp.security import sanitize_untrusted_text, wrap_untrusted_payload
 from outlook_mcp.server import create_app
+from outlook_mcp.win_runtime import acquire_single_instance_mutex, release_mutex
 
 
 def _make_scrypt_hash(raw_token: str) -> str:
@@ -256,3 +259,28 @@ def test_http_auth_gates_and_draft_only_tool_surface() -> None:
         text = r_read.json()["result"]["content"][0]["text"]
         assert "<untrusted_email_content>" in text
         assert "[neutralized:" in text
+
+
+def test_single_instance_mutex_waits_and_reacquires() -> None:
+    mutex_name = f"Local\\yahoo-mcp-test-{uuid.uuid4().hex}"
+    h1 = acquire_single_instance_mutex(mutex_name, wait_ms=0)
+    assert h1 is not None
+
+    try:
+        # While held on this thread, another thread cannot acquire it within a short timeout.
+        other_result: list[int | None] = []
+
+        def _try_acquire() -> None:
+            other_result.append(acquire_single_instance_mutex(mutex_name, wait_ms=50))
+
+        t = threading.Thread(target=_try_acquire)
+        t.start()
+        t.join()
+        assert other_result == [None]
+    finally:
+        release_mutex(h1)
+
+    # Once released, acquiring succeeds again.
+    h2 = acquire_single_instance_mutex(mutex_name, wait_ms=100)
+    assert h2 is not None
+    release_mutex(h2)

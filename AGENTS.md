@@ -2,14 +2,14 @@
 
 Self-hosted MCP server providing strictly read + draft-only access to Nick's Yahoo Mail accounts on a local Windows PC behind Cloudflare Tunnel + Access, implemented as a small owned Python server (`outlook_mcp`, `mcp==2.4.0` + `pywin32==312`) talking to Classic Outlook via COM so Classic Outlook handles Yahoo OAuth2 sign-in and token refresh.
 
-## Status (as of 2026-12-20)
+## Status (as of 2026-12-21)
 
 - **Phase 0 (Review & verify): SIGNED OFF (2026-12-20, commits `1448ef6`, `de08949`).**
 - **Phase 1 (Classic Outlook COM MCP server + launcher + tunnel + Task Scheduler): SIGNED OFF (2026-12-20, commits `936d2ec`, `0e41f65`) — ready for Phase 2.**
   - **Pivoted from `@n24q02m/email` IMAP to owned Python Classic Outlook COM server (`outlook_mcp`)** after Yahoo withheld App Passwords across all tested accounts/devices (mobile, desktop Edge, old/new, 2FA/non-2FA) and blocks self-service `mail-r`/`mail-w` OAuth2 scopes. Superseded Node `package.json` / `package-lock.json` removed after live replacement verification.
-  - **Unit tests:** `6 passed` (`.\.venv\Scripts\python.exe -m pytest -v`).
+  - **Unit tests:** `7 passed` (`.\.venv\Scripts\python.exe -m pytest -v`).
   - **Live verification (2 Yahoo accounts in Phase 1):** Cloudflare Access (whole-host PIN + `/mcp` AI bypass) + Tunnel to `127.0.0.1:8891` + scrypt bearer auth (`yahoo-mcp:token-hash`) + Classic Outlook COM (`tools/list`, `list_accounts` allowlist isolation, `search_messages` `<untrusted_email_content>` wrapping, and `create_draft` on both accounts synced to Yahoo webmail's `Draft` folder) all verified **PASS**.
-  - **Task Scheduler:** `YahooMailMCP` registered (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstances = IgnoreNew`, restart-on-failure enabled, windowless `.venv\Scripts\pythonw.exe -m outlook_mcp.server`); start, double-bind prevention, and restart verified **PASS** (`State = Running`).
+  - **Task Scheduler:** `YahooMailMCP` registered (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstancesPolicy = StopExisting`, restart-on-failure enabled, windowless `.venv\Scripts\pythonw.exe -m outlook_mcp.server`). Updated 2026-12-21 so re-running `YahooMailMCP` in Task Scheduler stops the old instance and starts a fresh one (picking up `data/allowed_accounts.txt` edits — verified live across back-to-back reruns with 4 allowlisted accounts, fresh PID, and `GET /health` 200).
 
 ## Where work picks up next
 
@@ -31,11 +31,11 @@ Self-hosted MCP server providing strictly read + draft-only access to Nick's Yah
   - `outlook_mcp/allowlist.py` — Fail-closed loader for git-ignored `data/allowed_accounts.txt`.
   - `outlook_mcp/security.py` — Strips invisible/bidi Unicode format chars, neutralizes `<untrusted_email_content>` breakout tags, wraps email payloads with security warning.
   - `outlook_mcp/com_bridge.py` — Dedicated STA COM worker thread (`pythoncom.CoInitialize()`) with 30s timeout; implements only `list_accounts`, `list_folders`, `search_messages`, `read_message`, `set_message_flags`, `create_draft`, `create_reply_draft`, `create_forward_draft` (`Send()`, `Delete()`, and user `Move()` do not exist).
-  - `outlook_mcp/win_runtime.py` — Win32 `CredReadW` + `CreateMutexW` (`Local\yahoo-mcp-server-8891`) so `pythonw.exe` runs windowless with no PowerShell/Terminal popup.
+  - `outlook_mcp/win_runtime.py` — Win32 `CredReadW` + `CreateMutexW`/`WaitForSingleObject` (`Local\yahoo-mcp-server-8891`, waits up to 5s for a stopping instance to release the mutex) so `pythonw.exe` runs windowless with no PowerShell/Terminal popup and restarts cleanly.
   - `outlook_mcp/server.py` — `MCPServer` (`mcp==2.4.0`) Streamable HTTP app on `127.0.0.1:8891/mcp` + `GET /health` + `BearerAuthMiddleware` (routes windowless logs to git-ignored `data/server.log`).
 - `tests/test_outlook_mcp.py` — Automated pytest suite covering scrypt auth, allowlist fail-closed/isolation, untrusted-content sanitization, HTTP auth gates, and draft-only tool surface.
 - `start-yahoo-mcp.ps1` — Windows PowerShell 5.1 launcher for interactive/manual console runs.
-- `install-task.ps1` — Registers the `YahooMailMCP` AtLogOn Task Scheduler task (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstances = IgnoreNew`, restart-on-failure) launching `.venv\Scripts\pythonw.exe -m outlook_mcp.server` windowless.
+- `install-task.ps1` — Registers the `YahooMailMCP` AtLogOn Task Scheduler task (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstancesPolicy = StopExisting`, restart-on-failure) launching `.venv\Scripts\pythonw.exe -m outlook_mcp.server` windowless.
 
 ## Phase 1 Configuration & Verification Results (2026-12-20)
 
