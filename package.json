@@ -1,0 +1,12 @@
+{
+  "name": "yahoo-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local pinned runner for @n24q02m/email in draft-only HTTP mode",
+  "dependencies": {
+    "@n24q02m/email": "1.54.0"
+  },
+  "overrides": {
+    "@n24q02m/hull": "0.15.3"
+  }
+}

@@ -1,43 +1,98 @@
 # AGENTS.md
 
-Self-hosted MCP server providing read + draft-only access to five Yahoo Mail accounts on a local Windows PC behind Cloudflare Tunnel + Access, using pinned upstream `@n24q02m/email` (no fork) and a local PowerShell launcher backed by Windows Credential Manager.
+Self-hosted MCP server providing read + draft-only access to seven Yahoo Mail accounts on a local Windows PC behind Cloudflare Tunnel + Access, using pinned upstream `@n24q02m/email` (no fork) and a local PowerShell launcher backed by Windows Credential Manager.
 
 ## Status (as of 2026-12-20)
 
-- **Phase 0 (Review & verify): SIGNED OFF (2026-12-20, initial Phase 0 commit `1448ef6`) — ready for Phase 1.**
-- **Pinned versions reviewed (confirmed latest on npm as of 2026-12-20):**
-  - `@n24q02m/email`: `1.54.0` (git tag `v1.54.0`, commit `1c312df5515023f7c5ec45ae959d1f3faa6c7c15`)
-  - `@n24q02m/hull`: `0.15.3` (git tag `v0.15.3`, commit `600286f35ad96bcba0e063a5dda280ef17dcefdf`)
-- **Upstream test suite (`@n24q02m/email@1.54.0`, Windows 11, Node v26.15.0, Bun 1.5.0 via `npx --yes bun`):**
-  - `bun install --frozen-lockfile`: passed (143 packages installed, resolved `@n24q02m/hull@0.15.3`).
-  - `bun run build`: passed (`bin/cli.mjs` + docs built; required before `bun run test` because `tests/tool-names.test.ts` spawns `bin/cli.mjs`).
-  - `bun run test -- --run` (verbatim): `Test Files  1 failed | 53 passed (54)`, `Tests  1 failed | 1104 passed | 2 skipped (1107)`.
-  - 1 failure: `tests/errors.test.ts` line 25 (`git grep -n "Command failed" -- "src/*.ts" || true` fails on Windows `cmd.exe` because `true` is not a Windows command). Lint-style source check, not a runtime bug.
-  - 2 skipped: `src/data-dir-migration.test.ts` lines 129 & 166 (`it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)` — POSIX file-mode tests).
-  - Network/real accounts: 0 tests in the default suite touch external network or real accounts. Live tests (`tests/live/*.full.test.ts`, `tests/e2e-multi-account.test.ts`) use separate vitest configs and were not run. HTTP tests bind local `127.0.0.1` only.
-- **Chosen loopback port:** `127.0.0.1:8891` (verified unused via `Get-NetTCPConnection` and outside all Windows `netsh` TCP excluded port ranges).
+- **Phase 0 (Review & verify): SIGNED OFF (2026-12-20, commits `1448ef6`, `de08949`).** Pinned `@n24q02m/email@1.54.0` + `@n24q02m/hull@0.15.3`, port `127.0.0.1:8891`, upstream suite `1104 passed | 1 failed (Windows cmd.exe lint check) | 2 skipped (POSIX)`.
+- **Phase 1 (Launcher + tunnel): Steps 1–5 COMPLETE; Step 6 PAUSED on Yahoo App Password blocker.**
+  - **Done:** `package.json` + `package-lock.json` pinned & `npm ci` verified (`@n24q02m/email@1.54.0`, `@n24q02m/hull@0.15.3 overridden`); `start-yahoo-mcp.ps1` built & fail-closed verified for **7 Yahoo accounts** (2 Gmail accounts excluded by decision); `yahoo-mcp:token-hash` stored in Windows Credential Manager; Cloudflare Access (whole-host Nick-only PIN + `/mcp` AI bypass) and Tunnel route to `127.0.0.1:8891` configured on the custom domain; **all Step 5 gate checks passed** (including valid bearer `tools/list` + live `EMAIL_MCP_DRAFT_ONLY=1` schema verification, and 7-slot `-GateTest` re-verification). `-GateTest` server stopped and port `127.0.0.1:8891` is clear.
+  - **Blocked (Step 6):** Yahoo Account Security page on the first tested account shows **no** "External connections" / "Create app password" section despite 2-step verification being ON (authenticator + passkey present). Paused for credential-path decision before entering real credentials or registering the logon Task Scheduler task.
 
 ## Where work picks up next
 
-Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
-1. Create `package.json` with exact pin `"@n24q02m/email": "1.54.0"` and npm `overrides` pinning `"@n24q02m/hull": "0.15.3"`, generate and commit `package-lock.json`, and install with `npm ci`.
-2. Write the PowerShell launcher script that reads the 5 Yahoo credential entries and `MCP_AUTH_TOKEN_HASH` from Windows Credential Manager (failing closed with a clear message if any entry is missing; never prompting for or logging secrets), sets `HOST=127.0.0.1`, `PORT=8891`, `MCP_AUTH_MODE=token`, `EMAIL_MCP_DRAFT_ONLY=1`, `EMAIL_ACCOUNTS_FILE=off`, clears `EMAIL_SKIP_CONFIRMATION` / `EMAIL_CONFIRMATION_ALLOWLIST` / `EMAIL_USER` / `EMAIL_APP_PASSWORD`, builds `EMAIL_CREDENTIALS` in memory (email-derived IDs, no `accounts.toml`), prevents double-bind, and starts `node ./node_modules/@n24q02m/email/bin/cli.mjs --http`.
-3. Mint the shared bearer token scrypt hash via `token hash` (user stores raw token in password manager and hash in Windows Credential Manager; neither committed).
-4. Provide exact Cloudflare Access + Tunnel values (Access first, path blank, zero bypasses including `/health`; then Tunnel route to `http://127.0.0.1:8891`).
-5. Run gate verification **before** any real Yahoo passwords are entered:
-   - Unauthenticated requests to `/`, `/mcp`, and `/health` return 302 to Cloudflare Access.
-   - Authenticated request to `/mcp` without bearer token returns 401 (`www-authenticate: Bearer`).
-   - Listener verified bound to `127.0.0.1:8891` only.
-   - `EMAIL_MCP_DRAFT_ONLY=1` confirmed in the running process config.
-6. After gate checks pass: user generates 5 Yahoo app passwords, stores them in Credential Manager, restarts via launcher; register logon Task Scheduler task (`Author = _Nick`) and verify restart behavior and no double-bind.
+1. **Resolve Step 6 credential blocker (user check + decision first — no code changes until decided):**
+   - Test Yahoo Account Security (`https://login.yahoo.com/account/security`) on a **trusted desktop Edge session** (non-InPrivate, ad/tracker blockers paused for `yahoo.com`, cookies preserved) across **2–3 of the 7 Yahoo accounts** (and optionally the Yahoo Mail mobile app's Account Security screen) to determine whether the missing "External connections" section is browser-trust withholding or account-wide.
+   - **If app passwords are obtainable:** Nick stores the 7 Yahoo app passwords in Windows Credential Manager (`yahoo-mcp:account-1` through `yahoo-mcp:account-7`, User name = Yahoo email, Password = 16-char Yahoo App Password), then resume Phase 1 Step 6:
+     1. Start `start-yahoo-mcp.ps1` (normal mode, no `-GateTest`) and confirm all 7 accounts load cleanly on `127.0.0.1:8891`.
+     2. Register logon Task Scheduler task (`Author = _Nick`) running `start-yahoo-mcp.ps1`.
+     3. Verify restart behavior and double-bind prevention via the Task Scheduler task.
+     4. Close Phase 1 for Nick's sign-off, then proceed to Phase 2 (live verification with real accounts).
+   - **If Yahoo withholds app passwords on some/all accounts even on trusted browsers:** Decide next path with Nick (see Blocker Research below — do **not** attempt a Yahoo OAuth2 fork or switch to another IMAP MCP server, as Yahoo blocks self-service `mail-r`/`mail-w` OAuth2 scopes).
 
 ## Layout
 
-- `SPEC.md` — Project specification, phases, exit criteria, and fork/fallback policy.
-- `AGENTS.md` — Project state, Phase 0 audit findings, decisions, and handoff.
+- `SPEC.md` — Project specification, phases, approved decisions, exit criteria, and fork/fallback policy.
+- `AGENTS.md` — Project state, Phase 0 & Phase 1 findings, blocker research, decisions, and handoff.
 - `CLAUDE.md` — Single-line pointer `@AGENTS.md`.
 - `.gitattributes` / `.gitignore` — LF line endings and local-secret/build ignores.
-- *(Phase 1 will add `package.json`, `package-lock.json`, and the PowerShell launcher.)*
+- `package.json` / `package-lock.json` — Exact pin `@n24q02m/email@1.54.0` + npm `overrides` pinning `@n24q02m/hull@0.15.3` (`npm ci` installs 86 packages, 0 vulnerabilities).
+- `start-yahoo-mcp.ps1` — Windows PowerShell 5.1 launcher (native Win32 `CredReadW` P/Invoke, no external PS modules). Reads `yahoo-mcp:token-hash` and `yahoo-mcp:account-1..7` from Windows Credential Manager, fails closed if any entry is missing/malformed, enforces loopback + draft-only + token auth in memory, prevents double-bind via `Local\yahoo-mcp-server-8891` mutex + listener check, supports `-GateTest` for pre-credential gate verification.
+
+## Phase 1 Completed Work & Gate Verification (2026-12-20)
+
+### 1. Windows Credential Manager Entry Names (Generic Credentials)
+
+- **Stored (2026-12-20):**
+  - `yahoo-mcp:token-hash` — User name: `token-hash`, Password: `scrypt$...` hash minted via `node .\node_modules\@n24q02m\email\bin\cli.mjs token hash` (raw token in Nick's password manager only; never in repo/chat).
+- **Pending Step 6 (not yet created):**
+  - `yahoo-mcp:account-1` through `yahoo-mcp:account-7` — User name: Yahoo email address, Password: Yahoo App Password. (Launcher auto-appends `:imap.mail.yahoo.com:993:smtp.mail.yahoo.com:465:tls` for any non-`yahoo.com` Yahoo-hosted domain.)
+
+### 2. Cloudflare Access + Tunnel Configuration (live on the custom domain)
+
+- Whole-host Self-hosted Access app (path blank, Nick-only policy, One-time PIN only, Instant Auth ON, 1-month session, Cloudflare One Client auth OFF) — gates `/` and `/health`.
+- Second Self-hosted Access app scoped to path `/mcp` with existing AI bypass policy — lets MCP clients reach `/mcp` directly; server bearer token (`MCP_AUTH_MODE=token`) is the `/mcp` gate.
+- `home-pc` Tunnel published-application route to `http://127.0.0.1:8891` (path blank, HTTP Host Header empty).
+
+### 3. Step 5 Pre-Credential Gate Check Results (all PASS, 2026-12-20)
+
+Verified in `-GateTest` mode (synthetic placeholder credentials only; zero real Yahoo passwords) and re-verified after updating launcher to 7 account slots:
+
+- **Fail-closed (normal mode):** Exit `1`, listing all 7 missing entries `yahoo-mcp:account-1..7` (`yahoo-mcp:token-hash` validated); zero prompts, zero secrets logged.
+- **Unauthenticated `GET /` (custom domain):** `HTTP 302` → Cloudflare Access login.
+- **Unauthenticated `GET /health` (custom domain):** `HTTP 302` → Cloudflare Access login.
+- **Unauthenticated `POST /mcp` (no bearer, custom domain):** `HTTP/1.1 401 Unauthorized`, `www-authenticate: Bearer`, `{"error": "unauthorized", "detail": "missing or malformed Authorization header"}` (from server, not `302`).
+- **`POST /mcp` (wrong bearer, custom domain):** `HTTP/1.1 401 Unauthorized`, `www-authenticate: Bearer`, `{"error": "unauthorized", "detail": "invalid token"}`.
+- **`POST /mcp` (valid bearer, custom domain — run locally by Nick):** `initialize` + `tools/list` succeeded; confirmed live `EMAIL_MCP_DRAFT_ONLY=1` schema (`messages.action` = `['search','read','mark_read','mark_unread','flag','unflag','new','reply','forward','draft']`; `config.action` = `['status','setup_status','setup_start','setup_complete','set','cache_clear']`; `DRAFT-ONLY notice present: true`; `move`, `archive`, `trash`, `setup_reset` absent).
+- **Listener address:** `127.0.0.1:8891` only (`Listen`, `node.exe ...\@n24q02m\email\bin\cli.mjs --http`); no `0.0.0.0` or `::` binding.
+- **Double-bind prevention:** Second launch exited `0` (`Already running on 127.0.0.1:8891 ...; exiting without double-bind.`).
+
+## Phase 1 Step 6 Blocker Research — Yahoo App Passwords & OAuth2 (2026-12-20)
+
+Research-only investigation after Yahoo Account Security on Nick's first tested account showed no "External connections" / "Create app password" section despite 2-step verification being ON (authenticator + passkey present).
+
+### 1. Does pinned upstream (`@n24q02m/email@1.54.0`) support Yahoo OAuth2/XOAUTH2?
+
+- **No — app-password only for Yahoo.**
+- While the low-level IMAP/SMTP wrappers pass `{ user, accessToken }` when `account.authType === 'oauth2'` (`build/src/tools/helpers/imap-client.js:45-48`, `build/src/tools/helpers/smtp-client.js:55-56`), OAuth2 is hardcoded exclusively to Microsoft Outlook/Hotmail/Live:
+  - `build/src/tools/helpers/config.js:42,202-232`: `createOAuth2Account()` and `applyOutlookOAuth2()` only set `authType = 'oauth2'` when `isOutlookDomain(email)` is true; `yahoo.com` always uses password auth.
+  - `build/src/tools/helpers/oauth2.js:46-60`: Device Code and token endpoints are hardcoded to `https://login.microsoftonline.com/<tenant>/oauth2/v2.0` with `outlook.office.com` scopes.
+  - `build/src/auth-cli.js:21,66-72`: `email auth` explicitly rejects non-Outlook domains (`OAuth2 auth is only needed for Outlook/Hotmail/Live accounts.`).
+
+### 2. Realistic paths forward
+
+- **(a) Yahoo browser-trust / eligibility withholding (app passwords):**
+  - Yahoo's Account Security portal (`https://login.yahoo.com/account/security`) commonly hides or disables **External connections** / **Generate app password** (or returns *"Sorry, this feature is not available right now!"*) when Yahoo's anti-abuse/device-trust heuristics flag the session or account:
+    - Unrecognized/untrusted browser session (new profile, InPrivate/incognito, VPN, cleared cookies, or ad/tracker blockers like uBlock Origin / strict tracking prevention blocking Yahoo's trust scripts).
+    - Recently created account, sparse webmail login history, or recent 2FA/security changes before the browser has built trust history (users commonly report needing normal signed-in desktop browser usage with cookies preserved and blockers paused for a few days).
+    - Partner-hosted domains (e.g. Sky, AT&T/SBCGlobal) require the partner's portal rather than Yahoo's.
+  - **Pros:** Zero code changes, keeps pinned upstream and no-fork design.
+- **(b) Patch/fork upstream for Yahoo OAuth2 (`XOAUTH2` / `OAUTHBEARER`):**
+  - **Hard external blocker:** Unlike Google or Microsoft, Yahoo Developer Network (`developer.yahoo.com`) **does not offer self-service `mail-r` or `mail-w` OAuth2 scopes** for personal/individual developer apps. Those restricted scopes require formal corporate/developer vetting and a Yahoo Commercial Access Agreement; unapproved apps receive `invalid_scope`.
+  - *(For completeness, if an approved client ID existed, a fork patch would be ~150–250 lines: Authorization Code + PKCE against `https://api.login.yahoo.com/oauth2/request_auth` and `/get_token` since Yahoo has no Device Code flow, routing `yahoo.com` in `config.js` to `authType: 'oauth2'`, and storing refresh tokens in Windows Credential Manager instead of on-disk `tokens.json` while preserving `EMAIL_MCP_DRAFT_ONLY=1`.)*
+  - **Verdict:** Not viable for a personal self-hosted setup due to Yahoo's closed `mail-r`/`mail-w` OAuth2 scope gate.
+- **(c) Alternate upstream MCP servers:**
+  - **None bypass the Yahoo auth gate.** Multi-account IMAP MCP candidates (`nikolausm/imap-mcp-server`, `NI-C/imap-mcp`, `imap-readonly-mcp`, `boutquin/mcp-server-email`) all connect to `imap.mail.yahoo.com:993` using **Yahoo App Passwords**, and none provide self-service Yahoo OAuth2. Switching upstream would not solve the blocker and would forfeit `@n24q02m/email`'s audited Streamable HTTP + scrypt bearer auth + `EMAIL_MCP_DRAFT_ONLY=1` + untrusted-content wrapping.
+
+### 3. Desktop vs. mobile layout difference
+
+- Yahoo's help documentation (`login.yahoo.com/account/security`) covers both desktop and mobile browsers and does **not** document "External connections" as desktop-only.
+- However, community reports (r/yahoo, Microsoft Answers) show that the section can appear on one surface and not the other depending on which browser/app Yahoo already trusts, or when tracking/ad blockers interfere on desktop. Checking **desktop Edge** (non-InPrivate, tracking/ad blockers paused for `yahoo.com`, direct URL `https://login.yahoo.com/account/security`), **Yahoo Mail mobile app** (Account Info → Account Security), and **multiple of the 7 Yahoo accounts** will quickly distinguish a browser-trust issue from an account-level restriction.
+
+### Recommendation
+
+1. Test tomorrow on a trusted desktop Edge session (blockers paused for `yahoo.com`, cookies kept) across 2–3 of the 7 Yahoo accounts (plus the mobile app's Account Security screen if still absent). If **External connections** appears, stay on the pinned Phase 1 app-password design and finish Step 6.
+2. Do **not** fork for Yahoo OAuth2 or swap to another IMAP MCP server (Yahoo blocks self-service `mail-r`/`mail-w` OAuth2 scopes). If Yahoo genuinely withholds app passwords on some/all accounts even after browser-trust aging, revisit options with Nick (e.g., scoping to eligible accounts or evaluating an OAuth-capable desktop mail bridge).
 
 ## Phase 0 Audit Findings (2026-12-20)
 
@@ -78,7 +133,7 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
   - IMAP: `imap.mail.yahoo.com`, port `993`, `secure: true` (implicit SSL/TLS).
   - SMTP: `smtp.mail.yahoo.com`, port `465`, `secure: true` (implicit SSL/TLS).
 - Matches Yahoo's published IMAP/SMTP settings (`imap.mail.yahoo.com:993` SSL/TLS; `smtp.mail.yahoo.com:465` SSL/TLS or `587` STARTTLS).
-- Auto-discovery matches `yahoo.com` and `*.yahoo.com` only. If any of the five accounts uses another Yahoo-hosted domain (e.g. `ymail.com`, `rocketmail.com`, `att.net`), its `EMAIL_CREDENTIALS` entry must append `:imap.mail.yahoo.com:993:smtp.mail.yahoo.com:465:tls`.
+- Auto-discovery matches `yahoo.com` and `*.yahoo.com` only. If any of the seven accounts uses another Yahoo-hosted domain (e.g. `ymail.com`, `rocketmail.com`, `att.net`), its `EMAIL_CREDENTIALS` entry must append `:imap.mail.yahoo.com:993:smtp.mail.yahoo.com:465:tls`.
 - Yahoo rejects regular account passwords for IMAP/SMTP; each account requires 2-step verification enabled and a dedicated 16-character App Password generated at Yahoo Account Security.
 
 ### 4. Exact Phase 1 config surface
@@ -91,7 +146,7 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
   - `MCP_AUTH_TOKEN_HASH=scrypt$...` (minted via `token hash`; raw token never committed or stored in repo).
   - `EMAIL_MCP_DRAFT_ONLY=1`
   - `EMAIL_ACCOUNTS_FILE=off` (defensively disables any default `accounts.toml` / `accounts.enc` lookup).
-  - `EMAIL_CREDENTIALS=addr1:pass1,addr2:pass2,addr3:pass3,addr4:pass4,addr5:pass5`
+  - `EMAIL_CREDENTIALS=addr1:pass1,...,addr7:pass7`
   - Explicitly unset in launcher: `EMAIL_SKIP_CONFIRMATION`, `EMAIL_CONFIRMATION_ALLOWLIST` (and `EMAIL_USER`, `EMAIL_APP_PASSWORD`).
 
 ### 5. Untrusted-content handling
@@ -105,8 +160,9 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
 ### 6. Phase 0 Approved Decisions & Residual Notes (2026-12-20)
 
 1. **Approved — `EMAIL_CREDENTIALS` with email-derived IDs (no `accounts.toml`):** `EMAIL_CREDENTIALS` (`src/tools/helpers/config.ts:123-125,466-509`) only supports `email:password,...` and derives `id` from the email address (`local_yahoo_com`). Custom labels (`[accounts.<label>]`) only exist in on-disk `accounts.toml` / `accounts.enc` (`src/tools/helpers/accounts-file.ts:7-16`). Signed off 2026-12-20: use `EMAIL_CREDENTIALS` in memory with email-derived IDs, no `accounts.toml`, passwords never touch disk.
-2. **Approved — `/health` local bearer bypass covered by Cloudflare Access:** `packages/core-ts/src/transport/local-server.ts:210-213` serves `GET /health` (`200 {"status":"ok","server":"email"}`) before `guardRequest()`. Signed off 2026-12-20: acceptable because server binds `127.0.0.1:8891` only and Cloudflare Access (path blank, zero bypasses) gates all routes externally. Keep `/health` in Phase 1 unauthenticated 302 gate checks.
-3. **Minor residual quirk (non-blocking):** `src/tools/helpers/elicitation.ts:46-54` does not check `!draftOnly` for `trash` (unlike `new`/`reply`/`forward` on line 56). On a client supporting MCP elicitation, a rogue direct call to `messages.trash` with a `uid` would prompt for confirmation before `refuseInDraftOnly` still blocks it with `DRAFT_ONLY`. No data can be trashed.
+2. **Approved — `/health` local bearer bypass covered by whole-host Cloudflare Access:** `packages/core-ts/src/transport/local-server.ts:210-213` serves `GET /health` (`200 {"status":"ok","server":"email"}`) before `guardRequest()`. Signed off 2026-12-20: acceptable because server binds `127.0.0.1:8891` only and the whole-host Cloudflare Access app gates `/` and `/health` externally. Keep `/health` in Phase 1 unauthenticated 302 gate checks.
+3. **Approved — Whole-host PIN Access + `/mcp` AI bypass + bearer token (2026-12-20):** Cloudflare service tokens are not used (dashboard secret display broken). Final auth model (same as Monarch MCP): Access Nick-only One-time PIN on the whole host (path blank, gating `/` and `/health`), plus a second Access application scoped to path `/mcp` with the existing AI bypass policy so MCP clients reach `/mcp` directly and the server's bearer token (`MCP_AUTH_MODE=token`, scrypt hash) is the `/mcp` gate.
+4. **Minor residual quirk (non-blocking):** `src/tools/helpers/elicitation.ts:46-54` does not check `!draftOnly` for `trash` (unlike `new`/`reply`/`forward` on line 56). On a client supporting MCP elicitation, a rogue direct call to `messages.trash` with a `uid` would prompt for confirmation before `refuseInDraftOnly` still blocks it with `DRAFT_ONLY`. No data can be trashed.
 
 ## Rules (do not regress)
 
@@ -114,7 +170,7 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
 - Pin `@n24q02m/email` exact version and pin `@n24q02m/hull` via npm `overrides`; always commit `package-lock.json` and install with `npm ci`.
 - Always set `HOST=127.0.0.1`, `MCP_AUTH_MODE=token`, `EMAIL_MCP_DRAFT_ONLY=1`, and `EMAIL_ACCOUNTS_FILE=off` in the launcher.
 - Never commit emails, app passwords, bearer tokens, token hashes, or the custom domain to the repo.
-- Never expose `/`, `/mcp`, or `/health` without Cloudflare Access in front (blank path, zero bypasses).
+- Never expose `/` or `/health` without whole-host Cloudflare Access (Nick-only PIN) in front, and never expose `/mcp` without `MCP_AUTH_MODE=token` (bearer token gate).
 
 ## Environment
 
@@ -127,13 +183,16 @@ Phase 1 (Launcher + tunnel — no real Yahoo passwords until gate checks pass):
 
 - Sending mail from agents — declined 2026-12-20 — drafts only; user reviews and sends.
 - Move/archive/delete/organize tools — declined 2026-12-20 — disabled via `EMAIL_MCP_DRAFT_ONLY=1`.
-- Yahoo-specific single-account servers — declined 2026-12-20 — five Yahoo accounts required.
+- Yahoo-specific single-account servers — declined 2026-12-20 — seven Yahoo accounts required.
+- Gmail accounts (linked in Yahoo Mail UI) — declined 2026-12-20 — Yahoo IMAP cannot see linked accounts and Gmail app passwords are excluded for now; revisit only if Nick asks.
 - Preemptive fork of upstream — declined 2026-12-20 — pinned install + lockfile only unless fork trigger is met.
 - Storing app passwords in env files, accounts files, or repo config — declined 2026-12-20 — Windows Credential Manager + in-memory `EMAIL_CREDENTIALS` only.
 - Custom account labels via `accounts.toml` / `accounts.enc` — declined 2026-12-20 — keep passwords off disk; use `EMAIL_CREDENTIALS` with email-derived IDs.
-- Public/unauthenticated exposure of any route (including `/health`) — declined 2026-12-20 — Cloudflare Access covers all paths.
+- Public/unauthenticated exposure of `/` or `/health`, or exposing `/mcp` without bearer-token auth — declined 2026-12-20 — whole-host Access covers `/` and `/health`; `/mcp` uses AI bypass + mandatory bearer token.
+- Cloudflare Access service tokens — declined 2026-12-20 — dashboard secret display broken; replaced by `/mcp` AI bypass + bearer token.
 - Auto-updates of `@n24q02m/email` or `@n24q02m/hull` — declined 2026-12-20 — manual reviewed pin bumps only.
 
 ## History
 
-- 2026-12-20: Phase 0 review, hull audit, and draft-only verification completed and signed off (`@n24q02m/email@1.54.0`, `@n24q02m/hull@0.15.3`, port `127.0.0.1:8891`, initial commit `1448ef6`).
+- 2026-12-20: Phase 0 review, hull audit, and draft-only verification completed and signed off (`@n24q02m/email@1.54.0`, `@n24q02m/hull@0.15.3`, port `127.0.0.1:8891`, commits `1448ef6`, `de08949`).
+- 2026-12-20: Phase 1 Steps 1–5 completed (pinned `package.json`/`package-lock.json`, `start-yahoo-mcp.ps1` for 7 Yahoo accounts with Gmail excluded, `yahoo-mcp:token-hash` stored, Cloudflare whole-host PIN Access + `/mcp` AI bypass + Tunnel route live, all Step 5 gate checks passed). Paused at Step 6 on Yahoo App Password blocker; OAuth2/app-password research recorded.

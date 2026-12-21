@@ -1,12 +1,12 @@
 # Yahoo Mail MCP — SPEC
 
-Give Muse (and Nick's other agents) read + draft access to all five of Nick's Yahoo Mail accounts through one MCP server running on Nick's PC, exposed at a custom domain behind Cloudflare Tunnel + Access. No fork of upstream.
+Give Muse (and Nick's other agents) read + draft access to all seven of Nick's Yahoo Mail accounts through one MCP server running on Nick's PC, exposed at a custom domain behind Cloudflare Tunnel + Access. No fork of upstream.
 
 Project conventions (master branch, hosting, Access pattern, public-repo safety, phase workflow) live in the template AGENTS.md Nick supplies. This spec covers only project-specific requirements.
 
 ## Decision record (2026-12-20)
 
-- Upstream: `@n24q02m/email` (generic IMAP/SMTP MCP, multi-account native, Yahoo auto-discovery, HTTP mode with bearer token). Chosen over Yahoo-specific servers because all of those are single-account and Nick has five Yahoo accounts.
+- Upstream: `@n24q02m/email` (generic IMAP/SMTP MCP, multi-account native, Yahoo auto-discovery, HTTP mode with bearer token). Chosen over Yahoo-specific servers because all of those are single-account and Nick has seven Yahoo accounts.
 - **No fork.** Pinned install + committed lockfile + a small launcher Nick owns. Fork only if draft-only proves too permissive (see Fork trigger).
 - Draft-only mode is the safety model: `EMAIL_MCP_DRAFT_ONLY=1`. Verified in upstream source 2026-12-20 (`src/tools/helpers/draft-only.ts`): send/reply/forward are diverted to the account's Drafts folder; move/archive/trash/setup_reset are removed from the advertised tool surface and refused if called. Search, read, flag changes, and draft creation still work.
 - Accepted residual risk in draft-only: a prompt-injected agent can create junk drafts and flip read/flag state. Reversible, nothing leaves the account. Nick reviews and sends drafts himself.
@@ -14,13 +14,15 @@ Project conventions (master branch, hosting, Access pattern, public-repo safety,
 ## Approved decisions
 
 - **2026-12-20 — Account IDs via `EMAIL_CREDENTIALS` (no `accounts.toml`):** Custom account labels in upstream `@n24q02m/email@1.54.0` require an on-disk `accounts.toml`/`accounts.enc` file. Approved using `EMAIL_CREDENTIALS` in memory with email-derived IDs (`<local>_yahoo_com` / full email address) so Yahoo app passwords never touch disk.
-- **2026-12-20 — `/health` local bearer bypass accepted:** `@n24q02m/hull@0.15.3` serves `GET /health` before bearer-token auth on loopback. Accepted because Cloudflare Access (path blank, zero bypasses) gates all routes externally; `/health` must be included in Phase 1 unauthenticated 302 gate verification.
+- **2026-12-20 — `/health` local bearer bypass accepted:** `@n24q02m/hull@0.15.3` serves `GET /health` before bearer-token auth on loopback. Accepted because the whole-host Cloudflare Access application gates `/` and `/health` externally; `/health` must be included in Phase 1 unauthenticated 302 gate verification.
+- **2026-12-20 — Auth model updated to whole-host PIN Access + `/mcp` AI bypass + bearer token:** Cloudflare service tokens are not used (dashboard secret display broken). Final model (matching Monarch MCP): Cloudflare Access Nick-only One-time PIN application on the whole host (path blank, covering `/` and `/health`), plus a second Access application scoped to path `/mcp` with the existing AI bypass policy so MCP clients can reach the server directly with the shared bearer token (`MCP_AUTH_MODE=token`, `scrypt` hash) as the `/mcp` gate.
+- **2026-12-20 — Account scope finalized at 7 Yahoo accounts (Gmail excluded):** Seven Yahoo Mail accounts are in scope (`yahoo-mcp:account-1` through `yahoo-mcp:account-7`, all required, fail closed if any is missing or malformed). Nick's two Gmail accounts (linked in the Yahoo Mail UI) are excluded because Yahoo IMAP cannot see linked accounts and Gmail app passwords are out of scope for now; revisit only if Nick asks.
 
 ## Architecture
 
 - Server runs on Nick's PC (credential locality), binds `127.0.0.1` only, HTTP transport, `MCP_AUTH_MODE=token` (shared bearer token, hash in config — never the raw token in a committed file).
-- Cloudflare Tunnel published-application route from the custom domain to the loopback port, Access in front per template conventions (Nick only, One-time PIN, 1-month session, path blank). Access and bearer token are independent gates; both required.
-- Launcher (PowerShell, Nick-owned, in this repo): reads the five Yahoo app passwords from Windows Credential Manager, builds `EMAIL_CREDENTIALS` in memory, sets `EMAIL_MCP_DRAFT_ONLY=1`, `MCP_AUTH_MODE=token`, loopback bind, confirmation allowlist OFF, starts the pinned server. Passwords never touch disk, repo, logs, or chat.
+- Cloudflare Tunnel published-application route from the custom domain to the loopback port, behind two Cloudflare Access applications (same pattern as Monarch MCP): (1) whole-host Self-hosted app (path blank, Nick only, One-time PIN, 1-month session) covering `/` and `/health`; (2) `/mcp`-scoped app with the existing AI bypass policy so MCP clients reach `/mcp` directly, gated by the server's shared bearer token (`MCP_AUTH_MODE=token`).
+- Launcher (PowerShell, Nick-owned, in this repo): reads the seven Yahoo app passwords from Windows Credential Manager, builds `EMAIL_CREDENTIALS` in memory, sets `EMAIL_MCP_DRAFT_ONLY=1`, `MCP_AUTH_MODE=token`, loopback bind, confirmation allowlist OFF, starts the pinned server. Passwords never touch disk, repo, logs, or chat.
 - Autostart at logon via Task Scheduler, same pattern as Nick's other PC apps. Logged-out PC = custom domain 502 after PIN; that is expected, never an unauthenticated fallback.
 
 ## Pins and upgrades
@@ -46,17 +48,17 @@ Exit: test results reported, hull review written up with no unresolved blocker, 
 ## Phase 1 — Launcher + tunnel (still no real passwords until gate checks pass)
 
 1. Repo: launcher script, `package.json` with exact pins + hull override, committed `package-lock.json`, `.gitignore` covering any local config/state. No hostnames, emails, tokens, or passwords in repo (write "the custom domain").
-2. Launcher reads five app passwords from Windows Credential Manager entries Nick creates (names recorded in AGENTS.md, values never). Fails closed with a clear message if any entry is missing — never prompts for or logs a password.
-3. Nick creates Cloudflare Access application + tunnel route per template checklist (agent supplies exact values: subdomain, loopback port). Order: Access first, then route.
-4. Gate verification BEFORE real passwords are entered: unauthenticated requests to `/` and the MCP route return 302 to Access; authenticated request without bearer token is refused; server listening on loopback only (verify listener address); draft-only env confirmed in the running process config.
-5. Only after gate checks pass: Nick generates five Yahoo app passwords, stores them in Credential Manager, restarts via launcher.
+2. Launcher reads seven app passwords from Windows Credential Manager entries Nick creates (names recorded in AGENTS.md, values never). Fails closed with a clear message if any entry is missing — never prompts for or logs a password.
+3. Nick creates Cloudflare Access applications (whole-host Nick-only PIN + `/mcp` AI bypass) + tunnel route to `http://127.0.0.1:8891`. Order: Access first, then route.
+4. Gate verification BEFORE real passwords are entered: unauthenticated `/` and `/health` return 302 to Access; unauthenticated `/mcp` without bearer returns 401 from server (not 302); `/mcp` with wrong bearer returns 401; `/mcp` with correct bearer returns `tools/list` in `-GateTest` mode; server listening on loopback `127.0.0.1:8891` only; `EMAIL_MCP_DRAFT_ONLY=1` confirmed in the running process config.
+5. Only after gate checks pass: Nick generates seven Yahoo app passwords, stores them in Credential Manager, restarts via launcher.
 6. Task Scheduler autostart at logon; verify restart behavior and that a second launch doesn't double-bind.
 
 Exit: gate checks documented, server up behind Access + token, Nick sign-off.
 
 ## Phase 2 — Live verification with real accounts
 
-1. List accounts: all five present with correct labels, no credentials exposed in output.
+1. List accounts: all seven present with correct labels, no credentials exposed in output.
 2. Per account: search + read a known message; confirm correct mailbox, no cross-account bleed.
 3. Cross-account search returns results attributed to the right accounts.
 4. Draft test: compose a reply via MCP, confirm it lands in that account's Drafts and nothing was sent; Nick deletes the test draft himself.
@@ -64,7 +66,7 @@ Exit: gate checks documented, server up behind Access + token, Nick sign-off.
 6. Untrusted-content check: read a message containing instruction-like text; confirm how the server wraps/presents it; record behavior in AGENTS.md.
 7. Phone/cellular PIN test on the custom domain; PC test; logged-out/restart behavior noted.
 
-Exit: all five accounts verified read + draft, refusals verified live, AGENTS.md handoff complete, Nick sign-off.
+Exit: all seven accounts verified read + draft, refusals verified live, AGENTS.md handoff complete, Nick sign-off.
 
 ## Fork trigger (only reason to fork)
 
@@ -83,3 +85,4 @@ Fork upstream only if Nick decides draft-only is too much access — specificall
 - Storing app passwords in env files, accounts files, or repo config.
 - Public/unauthenticated exposure of any route, including health/status.
 - Auto-updates of either package.
+- Gmail accounts (linked in Yahoo Mail UI; IMAP cannot see linked accounts and Gmail app passwords are excluded for now — revisit only if Nick asks).
