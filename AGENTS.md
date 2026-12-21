@@ -5,20 +5,19 @@ Self-hosted MCP server providing strictly read + draft-only access to Nick's Yah
 ## Status (as of 2026-12-20)
 
 - **Phase 0 (Review & verify): SIGNED OFF (2026-12-20, commits `1448ef6`, `de08949`).**
-- **Phase 1 (Classic Outlook COM MCP server + launcher + tunnel + Task Scheduler): COMPLETE — awaiting Nick's Phase 1 sign-off.**
+- **Phase 1 (Classic Outlook COM MCP server + launcher + tunnel + Task Scheduler): SIGNED OFF (2026-12-20, commits `936d2ec`, `0e41f65`) — ready for Phase 2.**
   - **Pivoted from `@n24q02m/email` IMAP to owned Python Classic Outlook COM server (`outlook_mcp`)** after Yahoo withheld App Passwords across all tested accounts/devices (mobile, desktop Edge, old/new, 2FA/non-2FA) and blocks self-service `mail-r`/`mail-w` OAuth2 scopes. Superseded Node `package.json` / `package-lock.json` removed after live replacement verification.
   - **Unit tests:** `6 passed` (`.\.venv\Scripts\python.exe -m pytest -v`).
   - **Live verification (2 Yahoo accounts in Phase 1):** Cloudflare Access (whole-host PIN + `/mcp` AI bypass) + Tunnel to `127.0.0.1:8891` + scrypt bearer auth (`yahoo-mcp:token-hash`) + Classic Outlook COM (`tools/list`, `list_accounts` allowlist isolation, `search_messages` `<untrusted_email_content>` wrapping, and `create_draft` on both accounts synced to Yahoo webmail's `Draft` folder) all verified **PASS**.
-  - **Task Scheduler:** `YahooMailMCP` registered (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstances = IgnoreNew`, restart-on-failure enabled); start, double-bind prevention, and restart verified **PASS** (`State = Running`).
+  - **Task Scheduler:** `YahooMailMCP` registered (`Author = _Nick`, `LogonType = Interactive`, `RunLevel = Limited`, `MultipleInstances = IgnoreNew`, restart-on-failure enabled, windowless `.venv\Scripts\pythonw.exe -m outlook_mcp.server`); start, double-bind prevention, and restart verified **PASS** (`State = Running`).
 
 ## Where work picks up next
 
-1. **Nick's Phase 1 sign-off.**
-2. **Phase 2 (Live verification & expanding accounts 3–7 when ready):**
-   - As Nick adds Yahoo accounts 3–7 into Classic Outlook (via Yahoo OAuth2) and appends their addresses to git-ignored `data/allowed_accounts.txt` (then restarts the `YahooMailMCP` task), verify all added accounts appear in `list_accounts` with `drafts_folder: "Draft"` and no non-Yahoo accounts leak.
-   - Verify per-account `read_message`, cross-account `search_messages`, `set_message_flags` (reversible read/flag), `create_reply_draft`, and `create_forward_draft` (confirming drafts land in the right Yahoo account's `Draft` folder and nothing is sent).
-   - Verify untrusted-content handling on a real message containing instruction-like text.
-   - Verify phone/cellular PIN flow on the custom domain and logged-out PC `502` behavior after PIN.
+**Phase 2 (Live verification & expanding accounts 3–7 when ready):**
+1. As Nick adds Yahoo accounts 3–7 into Classic Outlook (via Yahoo OAuth2) and appends their addresses to git-ignored `data/allowed_accounts.txt` (then restarts the `YahooMailMCP` task), verify all added accounts appear in `list_accounts` with `drafts_folder: "Draft"` and no non-Yahoo accounts leak.
+2. Verify per-account `read_message`, cross-account `search_messages`, `set_message_flags` (reversible read/flag), `create_reply_draft`, and `create_forward_draft` (confirming drafts land in the right Yahoo account's `Draft` folder and nothing is sent).
+3. Verify untrusted-content handling on a real message containing instruction-like text.
+4. Verify phone/cellular PIN flow on the custom domain and logged-out PC `502` behavior after PIN.
 
 ## Layout
 
@@ -116,4 +115,4 @@ Self-hosted MCP server providing strictly read + draft-only access to Nick's Yah
 
 - 2026-12-20: Phase 0 upstream review (`@n24q02m/email@1.54.0`, `@n24q02m/hull@0.15.3`, port `127.0.0.1:8891`) completed and signed off (commits `1448ef6`, `de08949`).
 - 2026-12-20: Initial Phase 1 Steps 1–5 completed with `@n24q02m/email` (`35cea00`), then blocked at Step 6 when Yahoo withheld App Passwords across all tested accounts/devices.
-- 2026-12-20: Classic Outlook Yahoo OAuth2 + multi-account + Yahoo `Draft` sync verified live; pivoted to owned Python Classic Outlook COM MCP server (`outlook_mcp`), verified all unit/gate/live COM/draft/Task Scheduler checks with 2 Yahoo accounts, removed superseded Node files.
+- 2026-12-20: Classic Outlook Yahoo OAuth2 + multi-account + Yahoo `Draft` sync verified live; pivoted to owned Python Classic Outlook COM MCP server (`outlook_mcp`), verified all unit/gate/live COM/draft/windowless Task Scheduler checks with 2 Yahoo accounts, removed superseded Node files, and signed off Phase 1 (commits `936d2ec`, `0e41f65`).
